@@ -1,0 +1,120 @@
+{
+  "_about": "Each role's settings and routines, read by render_roles.py and the Game Manager at spin-up. A role names a model tier (frontier, strong or standard), never a model id: models.json and kit.local.json turn the tier into the id for your provider. 'effort' is passed on to harnesses that have such a setting and ignored by the rest. Routines run in their own thread (runIn: thread), never the agent's main chat. The task gate starts the Coder, QA and Producer routines itself when work is handed over (it finds them by the text 'work the queue', 'review' and 'after a task' in their names), so their schedules are only a slow safety net; with the OpenBot harness those three agents need Local scripts turned on. 'active' roles get their routines at spin-up; the others are created with none. A role's own computerUse overrides the default. A game's own additions (extra skills, rules, workspace files) are in games/<slug>/.",
+  "defaults": {
+    "runIn": "thread",
+    "limitPolicy": "wait",
+    "missedPolicy": "run-once",
+    "computerUse": false
+  },
+  "roles": {
+    "design-partner": {
+      "title": "Design Partner",
+      "description": "Sketching partner for the designer on this game.",
+      "tier": "strong",
+      "effort": "high",
+      "active": true,
+      "skills": ["write-questions"],
+      "routines": []
+    },
+    "producer": {
+      "title": "Producer",
+      "description": "Briefs, backlog, question files and the daily digest for this game.",
+      "tier": "standard",
+      "effort": "medium",
+      "active": true,
+      "channel_lead": true,
+      "computerUse": true,
+      "skills": ["write-brief", "write-questions", "designer-answers-processing"],
+      "routines": [
+        {
+          "name": "{{GAME_SLUG}}: daily digest",
+          "schedule": {"kind": "daily", "time": "08:30"},
+          "instruction": "Do your every-run checklist for {{GAME_NAME}} from your AGENTS.md: read the gate's status, process newly completed and failed tasks, turn settled decisions into briefs, keep the roadmap true, and reply with the short digest. If nothing changed since your last run, do not write a message: call the `routine_no_update` tool."
+        },
+        {
+          "name": "{{GAME_SLUG}}: after a task",
+          "schedule": {"kind": "linked", "from_role": "qa", "from_routine": "review"},
+          "fallback_schedule": {"kind": "interval", "amount": 60, "unit": "minutes"},
+          "instruction": "A task for {{GAME_NAME}} may have just been merged or failed, or the designer may have answered questions. Run `studio_task.py status`, then `studio_task.py answers`. Process any completed or failed task you have not processed, and any answers it printed, as your AGENTS.md describes, then reply with a short digest: what merged or failed, what you queued (even nothing), and what waits on the designer. Only if nothing merged or failed and no answers came in, do not write a message: call the `routine_no_update` tool."
+        }
+      ]
+    },
+    "coder": {
+      "title": "Coder",
+      "description": "Implements one task per run in a git worktree, through the task gate.",
+      "tier": "strong",
+      "effort": "high",
+      "active": true,
+      "skills": ["work-task", "write-questions"],
+      "routines": [
+        {
+          "name": "{{GAME_SLUG}}: work the queue",
+          "schedule": {"kind": "interval", "amount": 60, "unit": "minutes"},
+          "instruction": "Work the task queue for {{GAME_NAME}}. Follow the skill `work-task`: run `studio_task.py next` and do exactly what its action says. One task per run. If the action is idle or wait, do not write a message: call the `routine_no_update` tool and stop."
+        }
+      ]
+    },
+    "qa": {
+      "title": "QA",
+      "description": "Reviews each task's diff against its brief before the merge. Independent of the Coder.",
+      "tier": "strong",
+      "effort": "high",
+      "active": true,
+      "skills": ["review-task", "write-questions"],
+      "routines": [
+        {
+          "name": "{{GAME_SLUG}}: review",
+          "schedule": {"kind": "linked", "from_role": "coder", "from_routine": "work the queue"},
+          "fallback_schedule": {"kind": "interval", "amount": 60, "unit": "minutes"},
+          "instruction": "Review for {{GAME_NAME}}. Follow the skill `review-task`: run `studio_task.py next --role qa`. If the action is review, review the task and give a verdict. Otherwise do not write a message: call the `routine_no_update` tool and stop."
+        }
+      ]
+    },
+    "playtester": {
+      "title": "Playtester",
+      "description": "Runs the bot and AI playtest harness and reports findings. Idle until the AI player exists.",
+      "tier": "standard",
+      "effort": "medium",
+      "active": false,
+      "skills": ["run-playtest", "write-questions"],
+      "routines": [
+        {
+          "name": "{{GAME_SLUG}}: weekly playtest",
+          "schedule": {"kind": "weekly", "weekday": "saturday", "time": "07:00"},
+          "limitPolicy": "skip",
+          "missedPolicy": "skip",
+          "instruction": "Run the default playtest batch for {{GAME_NAME}}. Follow the skill `run-playtest`. If the harness does not exist yet or the lock is busy, do not write a message: call the `routine_no_update` tool and stop."
+        }
+      ]
+    },
+    "art-audio": {
+      "title": "Art and Audio",
+      "description": "Makes candidate art and audio for the designer to choose from. Idle until the first asset brief.",
+      "tier": "standard",
+      "effort": "medium",
+      "active": false,
+      "skills": ["make-scene-art", "write-questions"],
+      "routines": []
+    }
+  },
+  "studio_roles": {
+    "game-manager": {
+      "title": "Game Manager",
+      "description": "Builds and tracks game teams. Used at spin-up and when a team is paused or retired.",
+      "tier": "strong",
+      "effort": "high",
+      "computerUse": true,
+      "skills": ["spin-up-game", "install-kit-skills-on-agents"],
+      "routines": []
+    },
+    "design-partner-studio": {
+      "title": "Design Partner",
+      "description": "Sketching partner for ideas that are not games yet. Produces the pitch.",
+      "tier": "frontier",
+      "effort": "high",
+      "computerUse": true,
+      "skills": [],
+      "routines": []
+    }
+  }
+}

@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Fill in the role files for one game, ready to copy into each agent's workspace.
+
+    py -3 render_roles.py --name "Game Name" --slug game-slug --repo <repo path> --out <folder>
+                          [--studio] [--provider <name>]
+    py -3 render_roles.py --studio-only --out <folder> [--provider <name>]
+
+Writes <out>/<role>/AGENTS.md for each per-game role: the role file from roles/,
+then roles/_common.md, with {{GAME_NAME}}, {{GAME_SLUG}}, {{REPO}}, {{WORKTREES}},
+{{SHARED}}, {{SHARED_ROOT}}, {{KIT}} and {{PROJECTS}} filled in. Also writes
+<out>/team.json: the roles, their models, Computer Use, skills (with the folder
+to install each from), workspace files and routines, for whoever builds the
+team to work through (the Game Manager agent, or you).
+
+Models: routines.json gives each role a tier. The tier becomes a model id from
+models.json for the provider in kit.local.json (or --provider), with any
+per-machine overrides from kit.local.json on top. See kit_config.py.
+
+A game's own additions live in games/<slug>/ (see game.json there):
+roles/<role>.md is appended after the common block, skills_extra are added to
+the role's skills from games/<slug>/skills/, and files under
+workspace/<role>/ are listed for copying into that agent's workspace.
+
+The studio-level roles (game-manager, design-partner-studio) belong to no game.
+With --studio they are written too; with --studio-only they are all that is
+written, which is how the studio is set up before its first game.
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import kit_config
+
+KIT = Path(__file__).resolve().parent
+GAME_ROLES = ["design-partner", "producer", "coder", "qa", "playtester", "art-audio"]
+STUDIO_ROLES = ["game-manager", "design-partner-studio"]
+
+
+def skill_path(name, game_dir):
+    """The folder a skill is installed from: the game's own, else the kit's."""
+    for base in ([game_dir / "skills"] if game_dir else []) + [KIT / "skills"]:
+        if (base / name / "SKILL.md").exists():
+            return base / name
+    return None
+
+
+def stop(message):
+    print(json.dumps({"ok": False, "message": message}))
+    return 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--name")
+    ap.add_argument("--slug")
+    ap.add_argument("--repo")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--studio", action="store_true")
+    ap.add_argument("--studio-only", action="store_true")
+    ap.add_argument("--provider", default="")
+    a = ap.parse_args()
+    if not a.studio_only and not (a.name and a.slug and a.repo):
+        return stop("Give --name, --slug and --repo for a game's team, or --studio-only for the studio roles alone.")
+
+    try:
+        cfg = kit_config.load()
+        provider, tiers = kit_config.resolve_models(cfg, a.provider)
+    except ValueError as e:
+        return stop(str(e))
+
+    fills = {"{{KIT}}": str(KIT), "{{PROJECTS}}": str(cfg["projects_dir"]),
+             "{{SHARED_ROOT}}": str(cfg["shared_dir"])}
+    game_dir, game = None, {}
+    if not a.studio_only:
+        repo = Path(a.repo).resolve()
+        fills.update({
+            "{{GAME_NAME}}": a.name,
+            "{{GAME_SLUG}}": a.slug,
+            "{{REPO}}": str(repo),
+            "{{WORKTREES}}": str(repo.parent / f"{repo.name}-worktrees"),
+            "{{SHARED}}": str(cfg["shared_dir"] / a.slug),
+        })
+        game_dir = KIT / "games" / a.slug
+        game_dir = game_dir if game_dir.is_dir() else None
+        if game_dir and (game_dir / "game.json").exists():
+            game = json.loads((game_dir / "game.json").read_text(encoding="utf-8"))
+    out = Path(a.out)
+    common = (KIT / "roles" / "_common.md").read_text(encoding="utf-8")
+    spec = json.loads((KIT / "routines.json").read_text(encoding="utf-8"))
+    game_roles = [] if a.studio_only else GAME_ROLES
+    studio_roles = STUDIO_ROLES if (a.studio or a.studio_only) else []
+
+    def model_for(role, role_spec):
+        tier = role_spec.get("tier", "")
+        model = tiers.get(tier, "")
+        if not model:
+            raise ValueError(f'{role} uses the tier "{tier}", which has no model for the provider "{provider}". '
+                             f'Fill it in models.json, or under "models" in kit.local.json.')
+        return model
+
+    written = []
+    for role in game_roles + studio_roles:
+        text = (KIT / "roles" / f"{role}.md").read_text(encoding="utf-8")
+        if role in GAME_ROLES:
+            text = text.rstrip() + "\n\n" + common
+            extra = game_dir / "roles" / f"{role}.md" if game_dir else None
+            if extra and extra.exists():
+                text = text.rstrip() + "\n\n" + extra.read_text(encoding="utf-8")
+        for k, v in fills.items():
+            text = text.replace(k, v)
+        if "{{" in text:
+            return stop(f"unfilled placeholder left in {role}.md")
+        dest = out / role / "AGENTS.md"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8", newline="\n")
+        written.append(str(dest))
+
+    team = {"game": a.name, "slug": a.slug, "repo": fills.get("{{REPO}}"),
+            "worktrees": fills.get("{{WORKTREES}}"), "shared": fills.get("{{SHARED}}"),
+            "kit": str(KIT), "harness": cfg["harness"], "provider": provider,
+            "game_additions": str(game_dir) if game_dir else None, "roles": [], "studio_roles": []}
+    try:
+        for role in game_roles:
+            r = dict(spec["roles"][role])
+            r["role"] = role
+            r["agent_name"] = f"{a.name} {r['title']}"
+            r["agents_md"] = str(out / role / "AGENTS.md")
+            r["model"] = model_for(role, r)
+            r["computerUse"] = r.get("computerUse", spec["defaults"].get("computerUse", False))
+            r["skills"] = list(r.get("skills", [])) + list(game.get("roles", {}).get(role, {}).get("skills_extra", []))
+            paths = {}
+            for s in r["skills"]:
+                p = skill_path(s, game_dir)
+                if p is None:
+                    return stop(f"skill {s} for {role} has no SKILL.md in the kit")
+                paths[s] = str(p)
+            r["skill_paths"] = paths
+            ws = game_dir / "workspace" / role if game_dir else None
+            r["workspace_files"] = [{"from": str(f), "to": f.relative_to(ws).as_posix()}
+                                    for f in sorted(ws.rglob("*")) if f.is_file()] if ws and ws.is_dir() else []
+            r["routines"] = [dict(x, name=x["name"].replace("{{GAME_SLUG}}", a.slug),
+                                  instruction=x["instruction"].replace("{{GAME_NAME}}", a.name))
+                             for x in r.get("routines", [])]
+            team["roles"].append(r)
+        for role in studio_roles:
+            r = dict(spec["studio_roles"][role])
+            r["role"] = role
+            r["agent_name"] = r["title"] if role == "game-manager" else f"Studio {r['title']}"
+            r["agents_md"] = str(out / role / "AGENTS.md")
+            r["model"] = model_for(role, r)
+            r["computerUse"] = r.get("computerUse", spec["defaults"].get("computerUse", False))
+            r["skill_paths"] = {s: str(skill_path(s, None)) for s in r.get("skills", [])}
+            team["studio_roles"].append(r)
+    except ValueError as e:
+        return stop(str(e))
+    (out / "team.json").write_text(json.dumps(team, indent=2), encoding="utf-8")
+    print(json.dumps({"ok": True, "written": written, "team": str(out / "team.json"),
+                      "provider": provider}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

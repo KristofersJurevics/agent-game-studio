@@ -1,0 +1,763 @@
+#!/usr/bin/env python3
+"""Dry run of the task gate in a throwaway repo. No Godot, no agent harness, no network.
+
+    py -3 tests/test_gate.py [--keep]
+
+Builds a game repo from the scaffold in a temp folder (with the test command
+swapped for a trivial script and the lock moved into the temp folder), then
+plays the parts of Producer, Coder and QA through studio_task.py and checks
+every rule the gate is there to enforce.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parent.parent
+PY = sys.executable
+checks = 0
+failures = []
+
+
+def check(cond, msg):
+    global checks
+    checks += 1
+    if not cond:
+        failures.append(msg)
+        print(f"  !! FAIL: {msg}")
+    return cond
+
+
+def run(cmd, cwd, env=None, ok=None):
+    r = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", env=env)
+    if ok is not None and (r.returncode == 0) != ok:
+        print(f"  unexpected exit {r.returncode}: {' '.join(map(str, cmd))}\n{r.stdout}\n{r.stderr}")
+    return r
+
+
+class Game:
+    def __init__(self, root):
+        self.root = root
+        r = run([PY, str(KIT / "new_game.py"), "dry-run", "--name", "Dry Run", "--dest", str(root),
+                 "--no-godot-check"], KIT)
+        self.made = json.loads(r.stdout)
+        self.repo = Path(self.made["repo"])
+        self.gate_path = self.repo / "tools" / "studio" / "studio_task.py"
+        self.lock = root / "shared.lock"
+        cfg_path = self.repo / "tools" / "studio" / "studio.config.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg.update(verify_cmd=f'"{PY}" verify.py', worktree_init_cmd="", push=False,
+                   lock_path=str(self.lock), harness="openbot")  # whatever kit.local.json says
+        cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        (self.repo / "verify.py").write_text(
+            "import pathlib, sys\nimport time\ntime.sleep(4 if pathlib.Path('SLOW').exists() else 0)\n"
+            "sys.exit(1 if pathlib.Path('BROKEN').exists() else 0)\n", encoding="utf-8")
+        self.git(["add", "-A"], gate=True)
+        self.git(["commit", "-m", "test setup"], gate=True)
+
+    def git(self, args, cwd=None, gate=False):
+        env = dict(os.environ)
+        env.pop("STUDIO_TASK", None)
+        if gate:
+            env["STUDIO_TASK"] = "1"
+        return run(["git"] + args, cwd or self.repo, env=env)
+
+    def gate(self, *args, cwd=None):
+        env = dict(os.environ)
+        env.pop("STUDIO_TASK", None)
+        r = run([PY, str(self.gate_path)] + list(args), cwd or self.repo, env=env)
+        try:
+            out = json.loads(r.stdout)
+        except Exception:
+            out = {"ok": False, "action": "unparseable", "message": r.stdout + r.stderr}
+        out["_code"] = r.returncode
+        return out
+
+    def brief(self, name, extra_meta="", body=None):
+        p = self.root / name
+        p.write_text(f"---\npriority: 100\n{extra_meta}---\n\n# {name}\n\n## Goal\nA file exists.\n\n"
+                     "## Requirements\n- it exists\n\n## Verification\n- the check passes\n"
+                     if body is None else body, encoding="utf-8")
+        return str(p)
+
+    def state(self):
+        p = self.repo / "tasks" / ".studio_state.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+
+REPORT = "## Summary\n{summary}\n\n## Changes\n- one file\n\n## Designer checks\nNone\n\n## Issues\nNone\n\n## Follow-ups\nNone\n"
+
+
+def main():
+    keep = "--keep" in sys.argv
+    root = Path(tempfile.mkdtemp(prefix="studiokit_gate_"))
+    print(f"Throwaway folder: {root}")
+    # The gate wakes agents through OpenBot. Never let a test reach the real one.
+    os.environ["OPENBOT_AUTOMATION_DIR"] = str(root / "no-openbot-for-the-gate")
+    try:
+        g = Game(root)
+        check(g.made.get("ok") and g.repo.exists(), "new_game.py must create the repo")
+        check((g.repo / "AGENTS.md").read_text(encoding="utf-8").startswith("# Dry Run"),
+              "placeholders must be filled in")
+        check("{{" not in (g.repo / "tools/studio/studio.config.json").read_text(encoding="utf-8"),
+              "no placeholder left in the config")
+
+        print("== the hook guards main")
+        (g.repo / "stray.txt").write_text("x", encoding="utf-8")
+        g.git(["add", "stray.txt"])
+        r = g.git(["commit", "-m", "stray"])
+        check(r.returncode != 0 and "REFUSED" in r.stderr, "a direct commit to main must be refused")
+        g.git(["reset", "-q", "HEAD", "--", "stray.txt"]); (g.repo / "stray.txt").unlink()
+        g.git(["checkout", "-q", "-b", "side"])
+        (g.repo / "side.txt").write_text("x", encoding="utf-8")
+        g.git(["add", "side.txt"]); r = g.git(["commit", "-m", "side"])
+        check(r.returncode == 0, "a commit on another branch is allowed")
+        g.git(["checkout", "-q", "main"])
+        before = g.git(["rev-parse", "main"]).stdout.strip()
+        r = g.git(["merge", "side"])
+        check(r.returncode != 0 and g.git(["rev-parse", "main"]).stdout.strip() == before,
+              "a fast-forward merge into main must be refused")
+        # The hook stops the ref moving, but git has already updated the index
+        # and files by then. Put them back, as a person would.
+        g.git(["reset", "-q", "--hard", "HEAD"], gate=True)
+        r = g.git(["checkout", "-q", "-b", "elsewhere"])
+        r = g.git(["branch", "-f", "main", "side"])
+        check(g.git(["rev-parse", "main"]).stdout.strip() == before, "branch -f main must be refused")
+        g.git(["checkout", "-q", "main"]); g.git(["branch", "-D", "elsewhere"])
+        g.git(["branch", "-D", "side"])
+
+        print("== queue")
+        out = g.gate("queue", g.brief("bad name.md"))
+        check(out["_code"] == 1, "a badly named brief must be refused")
+        out = g.gate("queue", g.brief("100-no-sections.md", body="# t\n\nno sections\n"))
+        check(out["_code"] == 1 and "Goal" in out["message"], "a brief without sections must be refused")
+        out = g.gate("queue", g.brief("100-first.md"))
+        check(out["ok"] and (g.repo / "tasks/new/100-first.md").exists(), "a valid brief must be queued")
+        check(g.git(["status", "--porcelain"]).stdout.strip() == "", "queue must commit what it adds")
+        out = g.gate("queue", g.brief("100-again.md"))
+        check(out["_code"] == 1, "a reused task number must be refused")
+        out = g.gate("queue", g.brief("110-later.md", "depends_on: 105\n"))
+        check(out["_code"] == 1, "depends_on that matches nothing must be refused")
+        g.gate("queue", g.brief("105-second.md", "priority: 50\ndepends_on: 100\n"))
+        out = g.gate("next")
+        check(out.get("action") == "start" and out.get("slug") == "100-first",
+              "105 has higher priority but depends on 100, so 100 goes first")
+
+        print("== lock held by another repo")
+        g.lock.write_text(json.dumps({"pid": os.getpid(), "repo": "C:/elsewhere", "task": "x"}), encoding="utf-8")
+        out = g.gate("next"); check(out["_code"] == 2 and out.get("busy"), "next must report the lock busy")
+        out = g.gate("start"); check(out["_code"] == 2 and g.state() is None, "start must refuse while busy")
+        check((g.repo / "tasks/new/100-first.md").exists(), "a refused start must leave the task queued")
+        g.lock.write_text(json.dumps({"pid": 999999, "repo": "C:/elsewhere", "task": "x"}), encoding="utf-8")
+
+        print("== start (over a stale lock)")
+        out = g.gate("start")
+        check(out.get("action") == "work", "start must hand out a worktree")
+        wt = Path(out["worktree"])
+        check(wt.exists() and wt != g.repo and (wt / "AGENTS.md").exists(), "the worktree exists, apart from main")
+        lock = json.loads(g.lock.read_text(encoding="utf-8"))
+        holder = lock["pid"]
+        check(Path(lock["repo"]) == g.repo and lock["task"] == "100-first", "the lock names this repo and task")
+        time.sleep(1)
+        out2 = g.gate("status")
+        check(out2["lock"] and out2["lock"]["ours"], "the lock holder process must be alive after start exits")
+        check((g.repo / "tasks/inprogress/100-first.md").exists(), "the brief moved to inprogress")
+        out = g.gate("start"); check(out["_code"] == 1, "a second start must be refused")
+
+        print("== submit refusals")
+        out = g.gate("submit"); check(out["_code"] == 1 and "TASK_REPORT" in out["message"], "no report, no submit")
+        (wt / "TASK_REPORT.md").write_text(REPORT.format(summary="The first file exists."), encoding="utf-8")
+        out = g.gate("submit"); check(out["_code"] == 1 and "no changes" in out["message"], "no changes, no submit")
+        (wt / "feature.txt").write_text("v1\n", encoding="utf-8")
+        (wt / "tasks" / "sneaky.md").write_text("x", encoding="utf-8")
+        out = g.gate("submit"); check(out["_code"] == 1 and "protected" in out["message"], "tasks/ is protected")
+        (wt / "tasks" / "sneaky.md").unlink()
+        (wt / "tools/studio/studio.config.json").write_text("{}", encoding="utf-8")
+        out = g.gate("submit"); check(out["_code"] == 1 and "protected" in out["message"], "tools/studio/ is protected")
+        g.git(["checkout", "--", "tools/studio/studio.config.json"], cwd=wt)
+        (wt / "TASK_QUESTIONS.json").write_text("{not json", encoding="utf-8")
+        out = g.gate("submit"); check(out["_code"] == 1 and "TASK_QUESTIONS" in out["message"], "bad questions refused")
+        (wt / "TASK_QUESTIONS.json").unlink()
+        (wt / "BROKEN").write_text("x", encoding="utf-8")
+        out = g.gate("submit")
+        check(out["_code"] == 1 and out.get("action") == "fix" and g.state()["verify_failures"] == 1,
+              "failing tests must be handed back")
+        (wt / "BROKEN").unlink()
+
+        print("== submit, review, changes, resubmit, pass")
+        out = g.gate("submit"); check(out.get("action") == "wait_for_review", "passing tests go to review")
+        check(not (g.repo / "feature.txt").exists(), "nothing reaches main before QA")
+        out = g.gate("next"); check(out["_code"] == 2 and out.get("action") == "wait", "the Coder waits during review")
+        out = g.gate("finish"); check(out["_code"] == 1, "finish before approval must be refused")
+        out = g.gate("next", "--role", "qa"); check(out.get("action") == "review", "QA is given the review")
+        out = g.gate("verdict", "changes"); check(out["_code"] == 1, "'changes' needs notes")
+        (wt / "feature.txt").write_text("qa edit\n", encoding="utf-8")
+        out = g.gate("verdict", "pass"); check(out["_code"] == 1 and "changed" in out["message"], "QA may not edit")
+        g.git(["checkout", "--", "feature.txt"], cwd=wt)
+        notes = root / "notes.md"; notes.write_text("feature.txt should say v2, not v1. Seen by reading it.", encoding="utf-8")
+        out = g.gate("verdict", "changes", "--notes-file", str(notes))
+        check(out.get("action") == "changes" and (wt / "QA_NOTES.md").exists(), "changes are handed back with notes")
+        out = g.gate("next", "--role", "qa"); check(out["_code"] == 2, "nothing for QA after its verdict")
+        out = g.gate("next"); check(out.get("action") == "resume" and out.get("qa_notes"), "the Coder resumes with the notes")
+        (wt / "feature.txt").write_text("v2\n", encoding="utf-8")
+        out = g.gate("submit"); check(out.get("action") == "wait_for_review" and out.get("round") == 2, "second round")
+        out = g.gate("verdict", "pass", "--notes", "Reads v2 now.")
+        check(out.get("action") == "done" and out.get("commit"), "a pass merges the task")
+        check((g.repo / "feature.txt").read_text(encoding="utf-8").strip() == "v2", "the change is on main")
+        rec = g.repo / "tasks/completed/100-first"
+        check((rec / "report.md").exists() and (rec / "qa_verdict.json").exists()
+              and (rec / "100-first.md").exists() and (rec / "diff.txt").exists(), "the record is archived")
+        check("100-first" in (g.repo / "tasks/completed/INDEX.md").read_text(encoding="utf-8"), "the index has the task")
+        check(not wt.exists() and g.state() is None and not g.lock.exists(), "worktree, state and lock are gone")
+        check(g.git(["status", "--porcelain"]).stdout.strip() == "", "main is clean after the merge")
+        check("task/100-first" not in g.git(["branch"]).stdout, "the task branch is deleted")
+        subject = g.git(["log", "-2", "--format=%s"]).stdout
+        check("100-first: The first file exists." in subject, "the commit message is the report summary")
+        for name in ("TASK_REPORT.md", "QA_VERDICT.json", "QA_NOTES.md"):
+            check(not (g.repo / name).exists() and name not in g.git(["ls-files"]).stdout,
+                  f"{name} must never reach main")
+        time.sleep(5)
+        check(not pid_alive(holder), "the lock holder process exits once the lock is released")
+
+        print("== questions, and the dependency is now met")
+        out = g.gate("next"); check(out.get("slug") == "105-second", "105 is runnable now that 100 is done")
+        out = g.gate("start"); wt = Path(out["worktree"])
+        (wt / "second.txt").write_text("x\n", encoding="utf-8")
+        (wt / "TASK_REPORT.md").write_text(REPORT.format(summary="The second file exists."), encoding="utf-8")
+        (wt / "TASK_QUESTIONS.json").write_text(json.dumps({"title": "Pick", "summary": "s", "links": [], "questions": [
+            {"id": "q1", "question": "A or B?", "context": "c", "options": [{"label": "A", "detail": "a"}, {"label": "B", "detail": "b"}],
+             "recommended": 0, "multi": False}]}), encoding="utf-8")
+        g.gate("submit")
+        out = g.gate("verdict", "pass", "--notes", "ok")
+        check(out.get("questions") == 1, "finish reports the question count")
+        q = json.loads((g.repo / "tasks/completed/105-second/questions.json").read_text(encoding="utf-8"))
+        check(q["questions"][0]["id"] == "q1" and q["from"] == "Coder", "questions are archived, normalised")
+        check("TASK_QUESTIONS.json" not in g.git(["ls-files"]).stdout, "the questions file never reaches main")
+
+        print("== abandoned task, fail, retry")
+        g.gate("queue", g.brief("120-abandon.md"))
+        out = g.gate("start"); wt = Path(out["worktree"])
+        for i in range(3):
+            out = g.gate("next"); check(out.get("action") == "resume" and out.get("resume") == i + 1, f"resume {i + 1}")
+        out = g.gate("next")
+        check(out.get("action") == "failed" and (g.repo / "tasks/failed/120-abandon/error.log").exists(),
+              "the fourth run fails the abandoned task")
+        check(wt.exists() and not g.lock.exists() and g.state() is None, "a failed task keeps its worktree and frees the lock")
+        out = g.gate("retry", "120-abandon")
+        check(out.get("action") == "requeued" and (g.repo / "tasks/new/120-abandon.md").exists() and not wt.exists(),
+              "retry requeues for a fresh start")
+        out = g.gate("start"); wt = Path(out["worktree"])
+        out = g.gate("fail", "--reason", "x"); check(out["_code"] == 1, "fail needs a real reason")
+        out = g.gate("fail", "--reason", "The brief contradicts AGENTS.md rule 2.")
+        check(out.get("action") == "failed" and not g.lock.exists(), "fail releases the lock")
+        g.gate("retry", "120-abandon")
+
+        print("== too many failed test runs; too many review rounds")
+        out = g.gate("start"); wt = Path(out["worktree"])
+        (wt / "a.txt").write_text("x", encoding="utf-8"); (wt / "BROKEN").write_text("x", encoding="utf-8")
+        (wt / "TASK_REPORT.md").write_text(REPORT.format(summary="Broken on purpose."), encoding="utf-8")
+        g.gate("submit"); g.gate("submit")
+        out = g.gate("submit")
+        check(out.get("action") == "failed" and "verification failed" in out.get("reason", ""),
+              "the third failed test run fails the task")
+        g.gate("retry", "120-abandon")
+        out = g.gate("start"); wt = Path(out["worktree"])
+        (wt / "a.txt").write_text("x", encoding="utf-8")
+        (wt / "TASK_REPORT.md").write_text(REPORT.format(summary="Round trip."), encoding="utf-8")
+        g.gate("submit"); g.gate("verdict", "changes", "--notes", "Needs more, see the brief's first requirement.")
+        g.gate("next"); (wt / "a.txt").write_text("y", encoding="utf-8"); g.gate("submit")
+        out = g.gate("verdict", "changes", "--notes", "Still not what the brief asks for in requirement one.")
+        check(out.get("action") == "failed", "a second 'changes' verdict fails the task for the designer to see")
+        g.gate("retry", "120-abandon")
+
+        print("== STOP file")
+        (g.repo / "tasks/STOP").write_text("", encoding="utf-8")
+        out = g.gate("next"); check(out["_code"] == 2 and "STOP" in out["message"], "STOP holds the queue")
+        out = g.gate("start"); check(out["_code"] == 2, "STOP refuses start")
+        (g.repo / "tasks/STOP").unlink()
+
+        print("== merge conflict goes back to the Coder")
+        out = g.gate("start"); wt = Path(out["worktree"])
+        (wt / "feature.txt").write_text("task version\n", encoding="utf-8")
+        (wt / "TASK_REPORT.md").write_text(REPORT.format(summary="Changes the feature file."), encoding="utf-8")
+        g.gate("submit")
+        (g.repo / "feature.txt").write_text("main moved on\n", encoding="utf-8")
+        g.git(["add", "feature.txt"], gate=True); g.git(["commit", "-m", "designer edit"], gate=True)
+        out = g.gate("verdict", "pass", "--notes", "ok")
+        check(out["_code"] == 1 and out.get("action") == "changes" and g.state()["phase"] == "changes",
+              "a conflict returns the task to the Coder")
+        check(g.git(["status", "--porcelain"]).stdout.strip() in ("", "D tasks/new/120-abandon.md", " D tasks/new/120-abandon.md")
+              or "feature.txt" not in g.git(["status", "--porcelain"]).stdout, "main is left without a half merge")
+        g.git(["merge", "main", "-X", "ours", "-m", "merge main"], cwd=wt)
+        out = g.gate("submit"); check(out.get("action") == "wait_for_review", "resubmitted after resolving")
+        out = g.gate("verdict", "pass", "--notes", "ok"); check(out.get("action") == "done", "then it merges")
+
+        print("== dirty main blocks the merge and keeps the approval")
+        g.gate("queue", g.brief("130-dirty.md"))
+        out = g.gate("start"); wt = Path(out["worktree"])
+        (wt / "d.txt").write_text("x", encoding="utf-8")
+        (wt / "TASK_REPORT.md").write_text(REPORT.format(summary="Adds d."), encoding="utf-8")
+        g.gate("submit")
+        (g.repo / "feature.txt").write_text("uncommitted\n", encoding="utf-8")
+        out = g.gate("verdict", "pass", "--notes", "ok")
+        check(out["_code"] == 1 and g.state()["phase"] == "approved", "a dirty main checkout stops the merge")
+        g.git(["checkout", "--", "feature.txt"])
+        out = g.gate("next"); check(out.get("action") == "finish", "next says to finish")
+        out = g.gate("finish"); check(out.get("action") == "done", "finish completes it once main is clean")
+
+        print("== ask, commit, lock-run")
+        qf = root / "q.json"
+        qf.write_text(json.dumps({"title": "Playtest", "summary": "s", "questions": [
+            {"question": "Keep it?", "options": ["Yes", "No"]}]}), encoding="utf-8")
+        out = g.gate("ask", "playtest-2026-11-20", str(qf)); check(out["_code"] == 1 and "from" in out["message"], "ask needs a 'from'")
+        qf.write_text(json.dumps({"title": "Playtest", "summary": "s", "from": "Playtester", "questions": [
+            {"question": "Keep it?", "options": ["Yes", "No"]}]}), encoding="utf-8")
+        out = g.gate("ask", "playtest-2026-11-20", str(qf))
+        check(out.get("questions") == 1 and (g.repo / "tasks/completed/playtest-2026-11-20/questions.json").exists(), "ask files questions")
+        (g.repo / "design" / "combat").mkdir(parents=True)
+        (g.repo / "design/combat/DECISIONS.md").write_text("# Decisions\n", encoding="utf-8")
+        out = g.gate("commit", "-m", "design: combat decisions", "design/combat/DECISIONS.md")
+        check(out.get("action") == "committed", "design documents can be committed")
+        (g.repo / "scripts/hack.gd").write_text("extends Node\n", encoding="utf-8")
+        out = g.gate("commit", "-m", "sneak some code in", "scripts/hack.gd")
+        check(out["_code"] == 1, "code cannot be committed around a task")
+        (g.repo / "scripts/hack.gd").unlink()
+        elsewhere = Path(tempfile.mkdtemp())             # an agent's own folder, outside the checkout
+        (g.repo / "design/combat/DECISIONS.md").write_text("# Decisions\n- two\n", encoding="utf-8")
+        out = g.gate("commit", "-m", "design: from an agent folder", "design/combat/DECISIONS.md", cwd=elsewhere)
+        check(out.get("action") == "committed", "a relative path from outside the checkout means the checkout's file")
+        (g.repo / "design/combat/DECISIONS.md").write_text("# Decisions\n- three\n", encoding="utf-8")
+        out = g.gate("commit", "-m", "design: from a subfolder", "DECISIONS.md", cwd=g.repo / "design" / "combat")
+        check(out.get("action") == "committed", "inside the checkout a relative path is relative to where you are")
+        wt = (g.repo / json.loads((g.repo / "tools/studio/studio.config.json").read_text(encoding="utf-8"))
+              .get("worktree_root", "../worktrees")).resolve() / "some-task"
+        wt.mkdir(parents=True, exist_ok=True)
+        out = g.gate("commit", "-m", "design: from a worktree", "design/combat/DECISIONS.md", cwd=wt)
+        check(out["_code"] == 1 and "worktree" in out.get("message", ""), "commit refuses a relative path from a task worktree")
+        shutil.rmtree(wt, ignore_errors=True)
+        out = g.gate("lock-run", "--", PY, "-c", "import sys; sys.exit(0)")
+        check(out.get("exit_code") == 0 and not g.lock.exists(), "lock-run runs and releases")
+        g.lock.write_text(json.dumps({"pid": os.getpid(), "repo": "C:/elsewhere", "task": "x"}), encoding="utf-8")
+        out = g.gate("lock-run", "--", PY, "-c", "pass"); check(out["_code"] == 2, "lock-run refuses while busy")
+        g.lock.unlink()
+
+        print("== answers: the inbox page, the gate, and chat")
+        shot = root / "shot.png"; shot.write_bytes(b"\x89PNG fake")
+        qf.write_text(json.dumps({"title": "Look", "summary": "s", "from": "Playtester", "questions": [
+            {"id": "q1", "question": "Which?", "options": ["A", "B"], "recommended": 1, "media": ["missing.png"]}]}),
+            encoding="utf-8")
+        out = g.gate("ask", "look-1", str(qf)); check(out["_code"] == 1 and "missing.png" in out["message"], "ask refuses missing media")
+        check(not (g.repo / "tasks/completed/look-1").exists(), "a refused ask leaves nothing behind")
+        qf.write_text(json.dumps({"title": "Look", "summary": "s", "from": "Playtester", "questions": [
+            {"id": "q1", "question": "Which?", "options": ["A", "B"], "recommended": 1, "media": ["shot.png"]},
+            {"id": "q2", "question": "Any of?", "options": ["X", "Y", "Z"], "multi": True}]}), encoding="utf-8")
+        out = g.gate("ask", "look-1", str(qf)); check(out.get("questions") == 2, "ask files questions with media")
+        q = json.loads((g.repo / "tasks/completed/look-1/questions.json").read_text(encoding="utf-8"))
+        media = q["questions"][0]["media"]
+        check(media == ["tasks/completed/look-1/media/q1_1.png"] and (g.repo / media[0]).exists()
+              and media[0] in g.git(["ls-files"]).stdout, "media is copied into the record and committed")
+        out = g.gate("status")
+        check(set(out["questions"]["open"]) == {"105-second", "playtest-2026-11-20", "look-1"}, "status lists open question sets")
+        out = g.gate("answers"); check(out["_code"] == 2 and len(out["still_open"]) == 3, "no answers yet is 'not now'")
+        out = g.gate("answers", "--open"); check(len(out["open"]) == 3 and out["open"][0]["questions"], "--open lists the questions")
+
+        sys.path.insert(0, str(KIT / "inbox"))
+        import inbox_server
+        import threading
+        import urllib.error
+        import urllib.request
+        inbox_server.PROJECTS = root
+        inbox_server.AUTOMATION = root / "no-openbot"
+        inbox_server.NOTIFY_QUIET = 1.0  # long enough to see "pending" before the message goes
+        srv = inbox_server.ThreadingHTTPServer(("127.0.0.1", 0), inbox_server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+        def http(path, body=None, headers=None):
+            req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None,
+                                         headers=headers if headers is not None else
+                                         ({"Content-Type": "application/json", "X-Studio-Inbox": "1"} if body is not None else {}))
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.read()
+
+        code, raw = http("/"); check(code == 200 and b"Studio Inbox" in raw, "the page is served")
+        code, raw = http("/api/state"); st = json.loads(raw)
+        game = st["games"][0]
+        check(len(st["games"]) == 1 and game["name"] == "Dry Run" and len(game["sets"]) == 3
+              and all(s["state"] == "open" for s in game["sets"]), "the page lists the game's open sets")
+        gid = game["id"]
+        w = game["work"]
+        check(w["ok"] and w["task"] is None and w["queue"] == [] and w["lock"] is None, "the queue tab's data: idle and empty")
+        check(w["done"] >= 3 and w["recent"][0]["slug"] and w["recent"][0]["summary"], "merged tasks are listed, newest first")
+        g.gate("queue", g.brief("300-shown.md"))
+        g.gate("queue", g.brief("305-later.md", "depends_on: 300\n"))
+        inbox_server._status.clear()
+        w = json.loads(http("/api/state")[1])["games"][0]["work"]
+        check([q["slug"] for q in w["queue"]] == ["300-shown", "305-later"] and w["queue"][0]["title"] == "300-shown.md"
+              and not w["queue"][0]["waiting_on"] and w["queue"][1]["waiting_on"], "queued tasks show in order with what they wait on")
+        g.gate("start")
+        inbox_server._status.clear()
+        w = json.loads(http("/api/state")[1])["games"][0]["work"]
+        check(w["task"]["slug"] == "300-shown" and w["task"]["phase"] == "working" and w["lock"]["ours"]
+              and [q["slug"] for q in w["queue"]] == ["305-later"], "the task in progress and the lock are shown")
+        g.gate("fail", "--reason", "only here for the queue tab test")
+        inbox_server._status.clear()
+        w = json.loads(http("/api/state")[1])["games"][0]["work"]
+        check(any(f["slug"] == "300-shown" and "queue tab test" in f["reason"] for f in w["failed"]),
+              "failed tasks are listed with their reason")
+        (g.repo / "tasks/new/305-later.md").unlink()
+        g.git(["add", "-A", "tasks"], gate=True); g.git(["commit", "-q", "-m", "test tidy"], gate=True)
+        inbox_server._status.clear()
+        code, raw = http(f"/media/{gid}/{media[0]}"); check(code == 200 and raw.startswith(b"\x89PNG"), "media is served")
+        code, _ = http(f"/media/{gid}/tools/studio/studio_task.py"); check(code == 415, "non-media files are not served as media")
+        code, _ = http(f"/file/{gid}/../../etc/passwd"); check(code in (400, 404), "paths outside the repo are refused")
+        code, _ = http("/api/save", {"game": gid, "slug": "look-1", "answers": {}}, headers={"Content-Type": "application/json"})
+        check(code == 403, "a post without the inbox header is refused")
+        code, _ = http("/api/state", headers={"Host": "evil.example"}); check(code == 403, "another host name is refused")
+        code, _ = http("/api/save", {"game": gid, "slug": "look-1", "answers": {"q1": {"choice": [0]}}, "send": False})
+        check(code == 200 and (g.repo / "tasks/.inbox/look-1.draft.json").exists(), "a draft is saved")
+        code, raw = http("/api/save", {"game": gid, "slug": "look-1", "answers": {"q1": {"choice": [0]}}, "send": True})
+        check(code == 400 and b"q2" in raw, "sending needs every question answered")
+        code, _ = http("/api/save", {"game": gid, "slug": "look-1", "send": True, "answers": {
+            "q1": {"choice": [0, 1, 7], "note": ""}, "q2": {"choice": [0, 2], "note": "both, but X first"}}})
+        check(code == 200 and not (g.repo / "tasks/.inbox/look-1.draft.json").exists(), "a complete set is sent")
+        check(g.git(["status", "--porcelain"]).stdout.strip() == "", "the inbox page leaves git clean")
+        code, _ = http("/api/unsend", {"game": gid, "slug": "look-1"})
+        st = json.loads(http("/api/state")[1])
+        look = next(s for s in st["games"][0]["sets"] if s["slug"] == "look-1")
+        check(look["state"] == "open" and look["answers"]["q1"]["choice"] == [0], "taking back returns it to a draft")
+        http("/api/save", {"game": gid, "slug": "look-1", "send": True, "answers": look["answers"]})
+        def look_at(settled=True):
+            for _ in range(50):
+                s = next(s for s in json.loads(http("/api/state")[1])["games"][0]["sets"] if s["slug"] == "look-1")
+                if not settled or s.get("notify") != "pending":
+                    return s
+                time.sleep(0.1)
+            return s
+
+        # Looked at straight after the send: a gate command in between can outlast the quiet time.
+        check(look_at(settled=False)["notify"] == "pending", "a send answers at once and the message waits its turn")
+        check(g.gate("status")["questions"]["answered_not_recorded"] == ["look-1"], "status shows answers waiting to be recorded")
+        look = look_at()
+        check(look["notify"] == "failed" and "Local scripts" in look["not_told_because"],
+              "without OpenBot's script API the send still works and says why no message went")
+
+        # A stand-in for OpenBot's Local scripts API.
+        got = []
+
+        class FakeOpenBot(inbox_server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, data):
+                raw = json.dumps(data).encode()
+                self.send_response(202 if self.command == "POST" else 200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                got.append(("GET", self.path, self.headers.get("Authorization")))
+                self.reply([{"id": "agent-9", "name": "dry run producer", "routines": []}])
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                got.append(("POST", self.path, body))
+                self.reply({"messageId": "m1", "deliveries": []})
+
+        fake = inbox_server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenBot)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        auto = root / "automation"; auto.mkdir()
+        (auto / "url").write_text(f"http://127.0.0.1:{fake.server_address[1]}", encoding="utf-8")
+        (auto / "token").write_text("tok", encoding="utf-8")
+        inbox_server.AUTOMATION = auto
+        http("/api/unsend", {"game": gid, "slug": "look-1"})
+        check(look_at(settled=False)["state"] == "open", "taking back clears the old result")
+        http("/api/save", {"game": gid, "slug": "look-1", "send": True, "answers": look["answers"]})
+        http("/api/unsend", {"game": gid, "slug": "look-1"})
+        http("/api/save", {"game": gid, "slug": "look-1", "send": True, "answers": look["answers"]})
+        check(look_at()["notify"] == "told", "sending tells the Producer through OpenBot")
+        check(len([x for x in got if x[0] == "POST"]) == 1, "sends close together make one message")
+        check(got[0][2] == "Bearer tok" and got[-1][1] == "/v1/agents/agent-9/messages"
+              and "look-1" in got[-1][2]["text"] and got[-1][2]["clientMessageId"].startswith("inbox-"),
+              "the message goes to the game's Producer, names the set and carries a retry key")
+        fake.shutdown()
+
+        out = g.gate("answers")
+        rec = out["recorded"][0] if out.get("recorded") else {}
+        check(out["_code"] == 0 and rec.get("slug") == "look-1" and rec.get("via") == "inbox", "the gate records sent answers")
+        a1, a2 = rec["answers"]
+        check(a1["picked"] == ["A"] and a1["recommended"] == "B" and not a1["matches_recommendation"], "an answer against the recommendation is flagged")
+        check(a2["picked"] == ["X", "Z"] and a2["note"] == "both, but X first", "multi choices and notes are kept")
+        check("tasks/completed/look-1/answers.json" in g.git(["ls-files"]).stdout
+              and not list((g.repo / "tasks/.inbox").glob("look-1.*")), "answers are committed and the pending files removed")
+        code, _ = http("/api/save", {"game": gid, "slug": "look-1", "answers": {}, "send": False})
+        check(code == 409, "recorded answers can't be changed from the page")
+        out = g.gate("answers"); check(out["_code"] == 2, "nothing is recorded twice")
+        out = g.gate("answers", "look-1", "--show"); check(out["recorded"][0]["slug"] == "look-1", "--show reads a recorded set")
+
+        af = root / "a.json"
+        af.write_text(json.dumps({"answers": {"q1": {"choice": "C"}}}), encoding="utf-8")
+        out = g.gate("answers", "105-second", "--file", str(af)); check(out["_code"] == 1, "a choice that is not an option is refused")
+        af.write_text(json.dumps({"answers": {"q1": "A"}}), encoding="utf-8")
+        out = g.gate("answers", "105-second", "--file", str(af))
+        rec = out["recorded"][0]
+        check(rec["via"] == "chat" and rec["answers"][0]["matches_recommendation"], "answers given in chat are recorded")
+        out = g.gate("answers", "105-second", "--file", str(af)); check(out["_code"] == 1, "a recorded set can't be answered again")
+        print("== pause and resume from the inbox page")
+        code, raw = http("/api/pause", {"game": gid, "paused": True})
+        check(code == 200 and json.loads(raw)["paused"] and (g.repo / "tasks/STOP").exists(), "Pause creates the STOP file")
+        check(json.loads(http("/api/state")[1])["games"][0]["work"]["stop_file"] is True, "the page sees the pause at once")
+        g.gate("queue", g.brief("390-paused.md"))
+        out = g.gate("next"); check(out["_code"] == 2 and "STOP" in out["message"], "a paused game starts no task")
+        code, raw = http("/api/pause", {"game": gid, "paused": False})
+        r = json.loads(raw)
+        check(code == 200 and not (g.repo / "tasks/STOP").exists() and r["woke"] is False and r["why"],
+              "Resume removes the file and says why the Coder was not started")
+        out = g.gate("next"); check(out.get("action") == "start", "a resumed game hands out the next task")
+        code, _ = http("/api/pause", {"game": "nope", "paused": True}); check(code == 404, "an unknown game can't be paused")
+        srv.shutdown()
+
+        print("== the gate wakes the next role")
+        out = g.gate("queue", g.brief("400-wake.md"))
+        w = (out.get("woke") or [{}])[0]
+        check(out["_code"] == 0 and w.get("role") == "coder" and w.get("ok") is False and "OpenBot" in w.get("why", ""),
+              "without OpenBot a queue still works and says why nobody was woken")
+        calls = []
+
+        class FakeTeam(inbox_server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, data, status=200):
+                raw = json.dumps(data).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                calls.append(("GET", self.path, None))
+                self.reply([{"id": f"a-{r}", "name": f"Dry Run {t}", "routines": [{"id": f"r-{r}", "name": f"dry-run: {n}", "active": True}]}
+                            for r, t, n in (("coder", "Coder", "work the queue"), ("qa", "QA", "review"),
+                                            ("producer", "Producer", "after a task"))])
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append(("POST", self.path, body.get("payload")))
+                self.reply({"runId": "run-1", "deliveryId": None}, 202)
+
+        team = inbox_server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTeam)
+        threading.Thread(target=team.serve_forever, daemon=True).start()
+        auto2 = root / "automation-gate"; auto2.mkdir()
+        (auto2 / "url").write_text(f"http://127.0.0.1:{team.server_address[1]}", encoding="utf-8")
+        (auto2 / "token").write_text("tok", encoding="utf-8")
+        os.environ["OPENBOT_AUTOMATION_DIR"] = str(auto2)
+        posts = lambda: [c for c in calls if c[0] == "POST"]
+
+        out = g.gate("queue", g.brief("405-wake-two.md"))
+        check(out.get("woke") == [{"role": "coder", "ok": True}]
+              and posts()[-1][1] == "/v1/agents/a-coder/routines/r-coder/run" and "405-wake-two" in posts()[-1][2],
+              "queueing with nothing in progress starts the Coder's routine")
+        out = g.gate("queue", g.brief("410-wake-three.md"))
+        check(len(posts()) == 1 and "moment ago" in out["woke"][0].get("note", ""), "a second brief straight after does not wake it again")
+        out = g.gate("queue", g.brief("415-wake-later.md"), "--backlog")
+        check("woke" not in out, "a backlog card wakes nobody")
+        out = g.gate("start", "400-wake"); wt = Path(out["worktree"])
+        out = g.gate("queue", g.brief("420-wake-busy.md"))
+        check("woke" not in out, "queueing while a task is in progress wakes nobody")
+        (wt / "wake.txt").write_text("v1\n", encoding="utf-8")
+        (wt / "TASK_REPORT.md").write_text(REPORT.format(summary="The wake file exists."), encoding="utf-8")
+        out = g.gate("submit")
+        check(out.get("woke") == [{"role": "qa", "ok": True}] and posts()[-1][1] == "/v1/agents/a-qa/routines/r-qa/run",
+              "submit starts QA's routine")
+        notes.write_text("wake.txt should say v2, not v1. Seen by reading it.", encoding="utf-8")
+        out = g.gate("verdict", "changes", "--notes-file", str(notes))
+        check(out.get("woke") == [{"role": "coder", "ok": True}], "a changes verdict starts the Coder's routine")
+        (wt / "wake.txt").write_text("v2\n", encoding="utf-8")
+        g.gate("next"); g.gate("submit")
+        out = g.gate("verdict", "pass", "--notes", "Reads v2 now.")
+        check(out.get("action") == "done" and [x["role"] for x in out.get("woke", []) if x["ok"]] == ["producer", "coder"],
+              "a merge starts the Producer's routine, and the Coder's because a task is ready")
+        check(len([c for c in calls if c[0] == "GET"]) == 3, "each role's routine is looked up once, then remembered")
+        inbox_server.AUTOMATION = auto2
+        inbox_server.pause({"game": gid, "paused": True})
+        r = inbox_server.pause({"game": gid, "paused": False})
+        check(r["woke"] is True and posts()[-1][1] == "/v1/agents/a-coder/routines/r-coder/run"
+              and "resumed" in posts()[-1][2], "Resume starts the Coder's routine when a task is ready")
+        team.shutdown()
+        os.environ["OPENBOT_AUTOMATION_DIR"] = str(root / "no-openbot-for-the-gate")
+
+        print("== two submits at once; every changes verdict wakes the Coder")
+        out = g.gate("start", "405-wake-two"); wt = Path(out["worktree"])
+        (wt / "slow.txt").write_text("v1\n", encoding="utf-8")
+        (wt / "SLOW").write_text("", encoding="utf-8")
+        (wt / "TASK_REPORT.md").write_text(REPORT.format(summary="The slow file exists."), encoding="utf-8")
+        both = []
+        threads = [threading.Thread(target=lambda: both.append(g.gate("submit"))) for _ in range(2)]
+        threads[0].start(); time.sleep(1.5); threads[1].start()
+        for t in threads:
+            t.join()
+        actions = sorted(o.get("action") for o in both)
+        check(actions == ["refused", "wait_for_review"] and g.state()["review_rounds"] == 1,
+              "a second submit waits for the first, then is refused; the task is submitted once")
+        check(not (g.repo / "tasks/.gate_busy").exists(), "the turn marker is gone afterwards")
+        os.environ["OPENBOT_AUTOMATION_DIR"] = str(auto2)
+        team = inbox_server.ThreadingHTTPServer(("127.0.0.1", 0), FakeTeam)
+        threading.Thread(target=team.serve_forever, daemon=True).start()
+        (auto2 / "url").write_text(f"http://127.0.0.1:{team.server_address[1]}", encoding="utf-8")
+        memo_path = g.repo / "tools/studio/wake.json"
+        memo = json.loads(memo_path.read_text(encoding="utf-8"))
+        memo["last"]["coder:changes"] = time.time()  # as if a changes verdict woke the Coder a second ago
+        memo_path.write_text(json.dumps(memo), encoding="utf-8")
+        before = len(posts())
+        out = g.gate("verdict", "changes", "--notes-file", str(notes))
+        check(out.get("woke") == [{"role": "coder", "ok": True}] and len(posts()) == before + 1,
+              "a second changes verdict within a minute still wakes the Coder")
+        (wt / "slow.txt").write_text("v2\n", encoding="utf-8")
+        (wt / "SLOW").unlink()
+        g.gate("next"); g.gate("submit")
+        out = g.gate("verdict", "pass", "--notes", "Reads v2 now."); check(out.get("action") == "done", "the task still merges")
+
+        print("== a refused submit does not strand the task")
+        g.gate("queue", g.brief("425-refused.md"))
+        out = g.gate("start", "425-refused"); wt = Path(out["worktree"])
+        (wt / "refused.txt").write_text("v1\n", encoding="utf-8")
+        os.environ["STUDIO_NUDGE_SECONDS"] = "1,9999"  # check after 1 s; "quiet" means untouched for hours
+        before = len(posts())
+        out = g.gate("submit")
+        check(out.get("action") == "refused" and "woken again" in out.get("watching", ""),
+              "a submit with no report is refused and says the Coder will be woken if it goes idle")
+        time.sleep(6)
+        check(len(posts()) == before, "a task whose files were touched just now is left alone")
+        os.environ["STUDIO_NUDGE_SECONDS"] = "1,0"
+        out = g.gate("submit")
+        deadline = time.time() + 15
+        while time.time() < deadline and len(posts()) == before:
+            time.sleep(0.5)
+        last = posts()[-1] if len(posts()) > before else ("", "", "")
+        check(last[1] == "/v1/agents/a-coder/routines/r-coder/run" and "425-refused" in last[2]
+              and "TASK_REPORT.md" in last[2], "an idle task wakes the Coder, with the refusal's own words")
+        gate_log = (g.repo / "tools/studio/studio.log").read_text(encoding="utf-8")
+        check("Submit REFUSED for 425-refused" in gate_log and "left 425-refused idle: ok" in gate_log,
+              "the log records the refusal and the wake")
+        os.environ["STUDIO_NUDGE_SECONDS"] = "2,0"
+        before = len(posts())
+        g.gate("submit")
+        resumes = g.state()["resumes"]
+        out = g.gate("wait", "--minutes", "0")
+        check(out.get("action") == "fix" and "TASK_REPORT.md" in out.get("message", "") and g.state()["resumes"] == resumes,
+              "`wait` after a refused submit repeats the refusal and does not count as a resume")
+        (wt / "TASK_REPORT.md").write_text(REPORT.format(summary="The refused file exists."), encoding="utf-8")
+        (wt / "SLOW").write_text("", encoding="utf-8")
+        slow = []
+        th = threading.Thread(target=lambda: slow.append(g.gate("submit"))); th.start(); time.sleep(1.5)
+        out = g.gate("wait", "--minutes", "0")
+        check(out.get("action") == "wait_more", "`wait` says a submit is still running")
+        out = g.gate("wait"); th.join()
+        check(out.get("action") == "wait_for_review" and g.state()["resumes"] == resumes,
+              "`wait` blocks until the submit ends, then says the task is with QA")
+        out = slow[0]; n_after_submit = len(posts())
+        time.sleep(5)
+        check(out.get("action") == "wait_for_review" and len(posts()) == n_after_submit,
+              "a task that moved on after the refusal is not woken")
+        out = g.gate("verdict", "pass", "--notes", "The file is there."); check(out.get("action") == "done", "and it merges")
+        os.environ.pop("STUDIO_NUDGE_SECONDS", None)
+        team.shutdown()
+        os.environ["OPENBOT_AUTOMATION_DIR"] = str(root / "no-openbot-for-the-gate")
+
+        print("== other harnesses: the studio's own wake command, or none")
+        cfg_path = g.repo / "tools/studio/studio.config.json"
+        memo_path = g.repo / "tools/studio/wake.json"
+
+        def set_harness(**changes):
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg.update(changes)
+            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            g.git(["commit", "-am", "test: harness"], gate=True)
+            memo_path.unlink(missing_ok=True)  # no "woken a moment ago" left over
+
+        def woken(path):
+            deadline = time.time() + 15
+            while time.time() < deadline and not path.exists():
+                time.sleep(0.2)
+            time.sleep(0.3)
+            return path.read_text(encoding="utf-8").split("|") if path.exists() else []
+
+        woke_file = root / "woke.txt"
+        (root / "wake.py").write_text(
+            "import os, pathlib\n"
+            f"pathlib.Path(r'{woke_file}').write_text('|'.join([os.environ['STUDIO_WAKE_ROLE'], "
+            "os.environ['STUDIO_WAKE_AGENT'], os.environ['STUDIO_WAKE_ROUTINE'], os.environ['STUDIO_WAKE_REASON'], "
+            "os.environ['STUDIO_REPO'], os.environ.get('STUDIO_TASK', 'unset')]), encoding='utf-8')\n",
+            encoding="utf-8")
+        set_harness(harness="command", wake_command="")
+        out = g.gate("queue", g.brief("500-command.md"))
+        w = (out.get("woke") or [{}])[0]
+        check(out["_code"] == 0 and w.get("ok") is False and "wake_command" in w.get("why", ""),
+              "the command harness with no command still queues and says what is missing")
+        set_harness(wake_command=f'"{PY}" "{root / "wake.py"}"')
+        out = g.gate("queue", g.brief("505-command-two.md"))
+        got = woken(woke_file)
+        check(out.get("woke") == [{"role": "coder", "ok": True}] and got[:3] == ["coder", "Dry Run Coder", "work the queue"]
+              and "505-command-two" in got[3], "the command harness runs the wake command with the role and the reason")
+        check(got[4:] == [str(g.repo), "unset"], "the wake command gets the repo, and never the gate's own permission")
+        woke_file.unlink(missing_ok=True)
+        inbox_server.pause({"game": gid, "paused": True})
+        r = inbox_server.pause({"game": gid, "paused": False})
+        got = woken(woke_file)
+        check(r["woke"] is True and got[:1] == ["coder"] and "resumed" in got[3],
+              "Resume on the inbox page uses the game's wake command too")
+        woke_file.unlink(missing_ok=True)
+        set_harness(harness="none")
+        out = g.gate("queue", g.brief("510-none.md"))
+        check(out["_code"] == 0 and "woke" not in out, "with no harness a queue wakes nobody and says nothing of it")
+        r = inbox_server.pause({"game": gid, "paused": False})
+        check(r["woke"] is False and "schedule" in r["why"] and not woke_file.exists(),
+              "with no harness, Resume says the role's own schedule will pick it up")
+        set_harness(harness="carrier-pigeon")
+        out = g.gate("queue", g.brief("515-unknown.md"))
+        w = (out.get("woke") or [{}])[0]
+        check(out["_code"] == 0 and w.get("ok") is False and "unknown harness" in w.get("why", ""),
+              "an unknown harness is named, and the queue still works")
+        check(g.git(["status", "--porcelain"]).stdout.strip() == "", "main is clean at the end")
+    finally:
+        if keep:
+            print(f"Kept: {root}")
+        else:
+            for _ in range(5):
+                try:
+                    shutil.rmtree(root, onerror=_force)
+                    break
+                except Exception:
+                    time.sleep(1)
+
+    print("\n" + "=" * 60)
+    print(f"  {checks} checks, {len(failures)} failed")
+    for f in failures:
+        print(f"  - {f}")
+    print("=" * 60)
+    return 1 if failures else 0
+
+
+def pid_alive(pid):
+    sys.path.insert(0, str(KIT / "scaffold" / "tools" / "studio"))
+    import studio_task
+    return studio_task.pid_alive(pid)
+
+
+def _force(func, path, _exc):
+    os.chmod(path, 0o700)
+    func(path)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

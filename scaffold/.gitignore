@@ -1,0 +1,35 @@
+# Godot
+.godot/
+*.translation
+export_presets.cfg
+
+# Task gate (local state, not source)
+tools/studio/studio.log
+tools/studio/studio.log.1
+tools/studio/wake.json
+tasks/.studio_state.json
+tasks/.gate_busy
+tasks/.last_refusal.txt
+tasks/.studio_state.tmp
+tasks/.lock
+tasks/STOP
+tasks/.inbox/
+# Godot writes .import files beside question media when a test run imports the
+# project. They must never be committed: a task may not change tasks/.
+tasks/**/*.import
+
+# Per-task scratch files at the worktree root. studio_task.py archives them
+# to tasks/completed/<slug>/; they are never committed.
+TASK_REPORT.md
+TASK_QUESTIONS.json
+QA_VERDICT.json
+QA_NOTES.md
+
+# Screenshots from run.cmd shot, playtest output
+captures/
+playtest_reports/
+
+# OS / Python
+Thumbs.db
+.DS_Store
+__pycache__/

@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Studio Inbox</title>
+<style>
+:root{
+  --bg:#f4f1ea; --panel:#fffdf8; --ink:#22201c; --dim:#6b655b; --line:#ddd6c8;
+  --accent:#8a4b1f; --accent-ink:#fff; --pick:#f3e6d6; --good:#2f6b3c; --warn:#9a5b00; --bad:#a3271f;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#191714; --panel:#22201c; --ink:#ece7dc; --dim:#a39c8f; --line:#3a362f;
+    --accent:#e0a36b; --accent-ink:#1b1712; --pick:#3a2f22; --good:#86c995; --warn:#e3b05c; --bad:#ef8b82;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Segoe UI",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;padding:20px 16px 8px;max-width:860px;margin:0 auto}
+h1{font-size:22px;margin:0}
+#count{color:var(--dim)}
+header .right{margin-left:auto;display:flex;gap:12px;align-items:center;font-size:14px;color:var(--dim)}
+main{max-width:860px;margin:0 auto;padding:0 16px 80px}
+h2{font-size:18px;margin:28px 0 8px;display:flex;gap:10px;align-items:baseline}
+h2 small{font-weight:400;color:var(--dim);font-size:14px}
+.set{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin:12px 0}
+.set h3{margin:0;font-size:17px}
+.meta{color:var(--dim);font-size:14px;margin:2px 0 8px}
+.links{font-size:14px;margin:6px 0 0}
+.links a{margin-right:12px}
+a{color:var(--accent)}
+.q{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+.q h4{margin:0 0 4px;font-size:16px}
+.q .ctx{color:var(--dim);margin:0 0 10px;font-size:15px}
+.opt{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin:6px 0;cursor:pointer}
+.opt:has(input:checked){background:var(--pick);border-color:var(--accent)}
+.opt:has(input:disabled){cursor:default}
+.opt input{margin-top:5px;accent-color:var(--accent)}
+.opt b{font-weight:600}
+.opt span.d{display:block;color:var(--dim);font-size:14px}
+.rec{font-size:12px;color:var(--good);border:1px solid currentColor;border-radius:99px;padding:0 7px;margin-left:8px;white-space:nowrap}
+textarea{width:100%;min-height:44px;margin-top:6px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit;resize:vertical}
+.media{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}
+.media img,.media video{max-width:100%;max-height:340px;border:1px solid var(--line);border-radius:6px}
+.media audio{width:100%}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;border-top:1px solid var(--line);margin-top:16px;padding-top:14px}
+.bar .status{color:var(--dim);font-size:14px;margin-right:auto}
+.pill{display:inline-block;font-size:12px;font-weight:600;color:var(--good);border:1px solid currentColor;border-radius:999px;padding:1px 9px;margin-left:8px;vertical-align:middle}
+button{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+button:disabled{opacity:.45;cursor:default}
+button.link{border:0;background:none;color:var(--dim);padding:0;text-decoration:underline;font-size:14px}
+.sent{color:var(--warn)} .recorded{color:var(--good)} .error{color:var(--bad)}
+details.done{margin:10px 0}
+details.done>summary{cursor:pointer;color:var(--dim)}
+.empty{color:var(--dim);padding:28px 0}
+nav{display:flex;gap:4px;max-width:860px;margin:0 auto;padding:4px 16px 0;border-bottom:1px solid var(--line)}
+nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:8px 14px;color:var(--dim);font-weight:600}
+nav button[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent)}
+nav button span{font-weight:400;color:var(--dim)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:9px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.row .t{font-weight:600;overflow-wrap:anywhere}
+.row .s{color:var(--dim);font-size:14px;grid-column:1/-1}
+.row .tag{font-size:13px;color:var(--dim);white-space:nowrap}
+.tag.now{color:var(--good)} .tag.wait{color:var(--warn)} .tag.fail{color:var(--bad)}
+.set h3+.row{margin-top:6px}
+.lockline{color:var(--dim);font-size:14px;margin:4px 0 0}
+#banner{display:none;background:var(--bad);color:#fff;padding:8px 16px;text-align:center}
+</style>
+</head>
+<body>
+<div id="banner"></div>
+<header>
+  <h1>Studio Inbox</h1><span id="count"></span>
+  <div class="right"><span id="fresh"></span><button class="link" id="quit" title="Stops the small program that serves this page. Start it again with inbox.cmd.">Stop the inbox</button></div>
+</header>
+<nav role="tablist">
+  <button role="tab" id="tab-questions" data-tab="questions">Questions <span id="n-questions"></span></button>
+  <button role="tab" id="tab-queue" data-tab="queue">Queue <span id="n-queue"></span></button>
+</nav>
+<main id="main"><p class="empty">Loading…</p></main>
+<main id="queue" hidden></main>
+<script>
+"use strict";
+const $ = (tag, props, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "class") el.className = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, ""); else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+};
+const api = async (path, body) => {
+  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json", "X-Studio-Inbox": "1"}, body: JSON.stringify(body)} : {});
+  const data = await r.json().catch(() => ({ok: false, message: "The inbox gave an unreadable reply."}));
+  if (!r.ok) throw new Error(data.message || "Request failed.");
+  return data;
+};
+const when = iso => { try { return new Date(iso).toLocaleString([], {dateStyle: "medium", timeStyle: "short"}); } catch { return ""; } };
+const url = (kind, game, path) => "/" + kind + "/" + encodeURIComponent(game) + "/" + path.split("/").map(encodeURIComponent).join("/");
+
+let data = null;          // last state from the server
+const notes = {};         // game id -> what the last Pause or Resume click did
+const dirty = new Set();  // "game/slug" with edits not yet saved
+const timers = {};
+const open = new Set();   // "Answered" lists the designer has opened
+
+function banner(msg) { const b = document.getElementById("banner"); b.textContent = msg || ""; b.style.display = msg ? "block" : "none"; }
+
+function answered(set) {
+  return set.questions.filter(q => { const a = set.answers[q.id]; return a && ((a.choice || []).length || (a.note || "").trim()); }).length;
+}
+
+function saveSoon(game, set, statusEl) {
+  const key = game.id + "/" + set.slug;
+  dirty.add(key);
+  statusEl.textContent = "Saving…";
+  clearTimeout(timers[key]);
+  timers[key] = setTimeout(async () => {
+    try {
+      await api("/api/save", {game: game.id, slug: set.slug, answers: set.answers, send: false});
+      dirty.delete(key);
+      statusEl.textContent = answered(set) + " of " + set.questions.length + " answered · draft saved";
+    } catch (e) { statusEl.textContent = e.message; statusEl.className = "status error"; }
+  }, 500);
+}
+
+function renderQuestion(game, set, q, locked, onChange) {
+  const a = set.answers[q.id] || (set.answers[q.id] = {choice: [], note: ""});
+  a.choice = a.choice || []; a.note = a.note || "";
+  const name = game.id + "/" + set.slug + "/" + q.id;
+  const options = (q.options || []).map((o, i) => $("label", {class: "opt"},
+    $("input", {type: q.multi ? "checkbox" : "radio", name, checked: a.choice.includes(i), disabled: locked,
+      onchange: ev => {
+        if (q.multi) a.choice = ev.target.checked ? [...a.choice, i].sort() : a.choice.filter(c => c !== i);
+        else a.choice = [i];
+        onChange();
+      }}),
+    $("div", {}, $("b", {}, o.label), q.recommended === i ? $("span", {class: "rec"}, "recommended") : null,
+      o.detail ? $("span", {class: "d"}, o.detail) : null)));
+  const media = (q.media || []).map(m => {
+    const src = url("media", game.id, m), ext = m.split(".").pop().toLowerCase();
+    if (["ogg", "wav", "mp3"].includes(ext)) return $("audio", {controls: true, src, preload: "none"});
+    if (["mp4", "webm"].includes(ext)) return $("video", {controls: true, src, preload: "metadata", loop: true, muted: true, autoplay: true, playsinline: true});
+    return $("a", {href: src, target: "_blank", rel: "noopener"}, $("img", {src, alt: m, loading: "lazy"}));
+  });
+  const note = $("textarea", {placeholder: locked ? "" : "Note (optional). A note on its own also counts as an answer.", disabled: locked,
+    oninput: ev => { a.note = ev.target.value; onChange(); }});
+  note.value = a.note;
+  return $("div", {class: "q"}, $("h4", {}, q.question), q.context ? $("p", {class: "ctx"}, q.context) : null,
+    media.length ? $("div", {class: "media"}, media) : null, options,
+    (!locked || a.note) ? note : null);
+}
+
+function renderSet(game, set) {
+  const locked = set.state !== "open";
+  const status = $("span", {class: "status"});
+  const send = $("button", {class: "primary"}, "Send to the team");
+  const refresh = () => {
+    const n = answered(set);
+    send.disabled = n < set.questions.length;
+    status.className = "status";
+    status.textContent = n + " of " + set.questions.length + " answered";
+  };
+  const onChange = () => { refresh(); saveSoon(game, set, status); };
+  const card = $("div", {class: "set"},
+    $("h3", {}, set.title, set.state === "sent" ? $("span", {class: "pill"}, "Sent") : null),
+    $("div", {class: "meta"}, [set.from && "From the " + set.from, set.is_task ? "task " + set.slug : set.slug, "filed " + when(set.filed)].filter(Boolean).join(" · ")),
+    set.summary ? $("div", {}, set.summary) : null,
+    (set.links || []).length ? $("div", {class: "links"}, "Worth opening first: ", set.links.map(l => $("a", {href: url("file", game.id, l), target: "_blank", rel: "noopener"}, l))) : null,
+    set.questions.map(q => renderQuestion(game, set, q, locked, onChange)));
+  const bar = $("div", {class: "bar"});
+  if (set.state === "open") {
+    const recs = set.questions.some(q => q.recommended != null);
+    send.addEventListener("click", async () => {
+      send.disabled = true; send.textContent = "Sending…";
+      try { clearTimeout(timers[game.id + "/" + set.slug]); await api("/api/save", {game: game.id, slug: set.slug, answers: set.answers, send: true}); dirty.delete(game.id + "/" + set.slug); await load(true); }
+      catch (e) { status.textContent = e.message; status.className = "status error"; send.disabled = false; send.textContent = "Send to the team"; }
+    });
+    bar.append(status, recs ? $("button", {onclick: () => {
+      for (const q of set.questions) { const a = set.answers[q.id]; if (q.recommended != null && !(a.choice || []).length) a.choice = [q.recommended]; }
+      dirty.add(game.id + "/" + set.slug); saveSoon(game, set, status); render();
+    }}, "Take the recommendations for the rest") : null, send);
+    refresh();
+  } else if (set.state === "sent") {
+    const told = {
+      pending: "Your answers are saved. The Producer is told in about 20 seconds, in one message with anything else you send now.",
+      told: "The Producer has been told. This moves to Answered when it has recorded them.",
+      failed: "The Producer picks it up on its next check (hourly), or sooner if you tell it. It wasn't messaged: " + (set.not_told_because || "unknown reason") + ".",
+    }[set.notify] || "The Producer picks it up on its next check (hourly), or sooner if you tell it.";
+    bar.append($("span", {class: "status sent"}, "Sent " + when(set.when) + ". " + told),
+      $("button", {onclick: async () => { try { await api("/api/unsend", {game: game.id, slug: set.slug}); await load(true); } catch (e) { banner(e.message); } }}, "Take back to change"));
+  } else {
+    bar.append($("span", {class: "status recorded"}, "Picked up by the Producer. Answered " + when(set.when) + (set.via === "chat" ? " in chat." : ".")));
+  }
+  card.append(bar);
+  return card;
+}
+
+function render() {
+  const main = document.getElementById("main");
+  const y = window.scrollY;
+  main.replaceChildren();
+  let waiting = 0;
+  if (!data.games.length) main.append($("p", {class: "empty"}, "No StudioKit games found beside the StudioKit folder."));
+  for (const game of data.games) {
+    const todo = game.sets.filter(s => s.state === "open"), sent = game.sets.filter(s => s.state === "sent"), done = game.sets.filter(s => s.state === "recorded");
+    waiting += todo.length;
+    main.append($("h2", {}, game.name, $("small", {}, todo.length ? todo.length + " waiting for you" : "nothing waiting")));
+    for (const s of todo) main.append(renderSet(game, s));
+    for (const s of sent) main.append(renderSet(game, s));
+    if (done.length) {
+      const d = $("details", {class: "done", open: open.has(game.id)}, $("summary", {}, "Answered (" + done.length + ")"), done.slice().reverse().map(s => renderSet(game, s)));
+      d.addEventListener("toggle", () => d.open ? open.add(game.id) : open.delete(game.id));
+      main.append(d);
+    }
+  }
+  document.getElementById("count").textContent = waiting ? waiting + " set" + (waiting > 1 ? "s" : "") + " waiting" : "all clear";
+  document.getElementById("n-questions").textContent = waiting ? "(" + waiting + ")" : "";
+  document.title = (waiting ? "(" + waiting + ") " : "") + "Studio Inbox";
+  window.scrollTo(0, y);
+}
+
+const PHASES = {
+  working: ["now", "Coder working"], review: ["wait", "Waiting for QA"],
+  changes: ["wait", "QA asked for changes"], approved: ["now", "Approved, merging"],
+};
+const row = (title, tag, tagClass, sub) => $("div", {class: "row"}, $("div", {class: "t"}, title),
+  $("div", {class: "tag " + (tagClass || "")}, tag || ""), sub ? $("div", {class: "s"}, sub) : null);
+const since = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return isNaN(m) ? "" : m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min"; };
+
+function renderQueue() {
+  const el = document.getElementById("queue");
+  el.replaceChildren();
+  let total = 0;
+  for (const game of data.games) {
+    const w = game.work || {};
+    el.append($("h2", {}, game.name));
+    if (!w.ok) { el.append($("p", {class: "empty error"}, w.message || "No queue information.")); continue; }
+    total += w.queue.length + (w.task ? 1 : 0);
+    const lock = !w.lock || w.lock.ours ? ""
+      : "The coding slot this game shares is held by " + w.lock.game + (w.lock.task ? " (" + w.lock.task + ")" : "") + ". This game's next task waits for it.";
+    const now = $("div", {class: "set"}, $("h3", {}, "Now"));
+    if (w.task) {
+      const [cls, label] = PHASES[w.task.phase] || ["", w.task.phase];
+      const bits = [w.task.started && "started " + since(w.task.started) + " ago", w.task.review_rounds && "review round " + w.task.review_rounds,
+        w.task.verify_failures && w.task.verify_failures + " failed test run(s)", w.task.resumes && w.task.resumes + " resume(s)"].filter(Boolean);
+      now.append(row(w.task.slug + (w.task.title ? " · " + w.task.title : ""), label, cls, bits.join(" · ")));
+    } else now.append($("p", {class: "lockline"}, "Nothing in progress."));
+    if (lock) now.append($("p", {class: "lockline"}, lock));
+    if (w.stop_file) now.append($("p", {class: "lockline"}, "Paused. No new task will start" + (w.task ? "; the task in progress will finish." : ".")));
+    else if (notes[game.id]) now.append($("p", {class: "lockline"}, notes[game.id]));
+    const toggle = $("button", {class: w.stop_file ? "primary" : ""}, w.stop_file ? "Resume" : "Pause");
+    toggle.addEventListener("click", async () => {
+      toggle.disabled = true; toggle.textContent = w.stop_file ? "Resuming…" : "Pausing…";
+      try {
+        const r = await api("/api/pause", {game: game.id, paused: !w.stop_file});
+        notes[game.id] = r.paused ? "" : r.woke ? "Resumed. The Coder has been started."
+          : "Resumed. The Coder was not started: " + (r.why || "unknown reason") + ". It checks the queue every hour.";
+        banner("");
+      } catch (e) { banner(e.message); }
+      await load(true);
+    });
+    now.append($("div", {class: "bar"}, $("span", {class: "status"}, w.stop_file ? "The queue is paused." : "Pause stops new tasks from starting. The one in progress still finishes."), toggle));
+    el.append(now);
+
+    const q = $("div", {class: "set"}, $("h3", {}, "Queued (" + w.queue.length + ")"));
+    if (!w.queue.length) q.append($("p", {class: "lockline"}, "The queue is empty."));
+    let next = !w.task;
+    for (const t of w.queue) {
+      const waits = [].concat(t.waiting_on || []);
+      const isNext = next && !waits.length; if (isNext) next = false;
+      q.append(row(t.slug + (t.title ? " · " + t.title : ""), waits.length ? "waiting" : isNext ? "next" : "ready",
+        waits.length ? "wait" : "now", waits.length ? "Waiting on " + waits.join(", ") : ""));
+    }
+    el.append(q);
+
+    if (w.failed.length) {
+      const f = $("div", {class: "set"}, $("h3", {}, "Failed (" + w.failed.length + ")"));
+      for (const t of w.failed) f.append(row(t.slug + (t.title ? " · " + t.title : ""), "failed", "fail", t.reason));
+      el.append(f);
+    }
+    if (w.backlog.length) {
+      const b = $("div", {class: "set"}, $("h3", {}, "Backlog (" + w.backlog.length + ")"),
+        $("p", {class: "lockline"}, "Cards waiting for you to pick. Tell the Producer which to queue."));
+      for (const t of w.backlog) b.append(row(t.title || t.slug, "", "", t.title ? t.slug : ""));
+      el.append(b);
+    }
+    const r = $("div", {class: "set"}, $("h3", {}, "Merged (" + w.done + ")"));
+    if (!w.recent.length) r.append($("p", {class: "lockline"}, "Nothing merged yet."));
+    for (const t of w.recent) r.append(row(t.slug, t.date, "", t.summary));
+    if (w.done > w.recent.length) r.append($("p", {class: "lockline"}, "Showing the latest " + w.recent.length + ". The full list is tasks/completed/INDEX.md."));
+    el.append(r);
+  }
+  document.getElementById("n-queue").textContent = total ? "(" + total + ")" : "";
+}
+
+function showTab(name) {
+  name = name === "queue" ? "queue" : "questions";
+  document.getElementById("main").hidden = name !== "questions";
+  document.getElementById("queue").hidden = name !== "queue";
+  for (const b of document.querySelectorAll("nav button")) b.setAttribute("aria-selected", String(b.dataset.tab === name));
+  if (location.hash.slice(1) !== name) history.replaceState(null, "", "#" + name);
+}
+for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => showTab(b.dataset.tab));
+window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+showTab(location.hash.slice(1));
+
+const shape = d => JSON.stringify(d.games.map(g => [g.id, g.sets.map(s => [s.slug, s.state, s.when, s.notify])]));
+
+async function load(force) {
+  try {
+    const next = await api("/api/state");
+    banner("");
+    document.getElementById("fresh").textContent = "checked " + new Date().toLocaleTimeString([], {timeStyle: "short"});
+    // Don't redraw under someone who is typing: only when something moved.
+    const editing = dirty.size || (document.activeElement && document.activeElement.tagName === "TEXTAREA");
+    if (force || !data || (shape(next) !== shape(data) && !editing)) { data = next; render(); }
+    else for (const g of data.games) { const n = next.games.find(x => x.id === g.id); if (n) g.work = n.work; }
+    renderQueue();
+  } catch (e) { banner("The inbox isn't answering. Start it again with inbox.cmd in the StudioKit folder."); }
+}
+
+document.getElementById("quit").addEventListener("click", async () => {
+  try { await api("/api/quit", {}); } catch {}
+  banner("The inbox is stopped. Start it again with inbox.cmd in the StudioKit folder.");
+});
+// Check every 5 seconds while something is sent and not yet recorded, else every 30.
+let ticks = 0;
+const busy = () => data && data.games.some(g => g.sets.some(s => s.state === "sent"));
+load(true);
+setInterval(() => { ticks++; if (busy() || ticks % 6 === 0) load(false); }, 5000);
+</script>
+</body>
+</html>

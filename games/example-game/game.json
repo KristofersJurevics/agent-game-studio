@@ -1,0 +1,8 @@
+{
+  "_about": "An example of one game's own additions to the kit, so its team can be rebuilt exactly. Copy this folder to games/<your-slug>/ and edit it. render_roles.py reads the folder whose name is the game's slug: roles/<role>.md is appended to that role's AGENTS.md after the common block; each role's skills_extra comes from skills/<name>/ here; every file under workspace/<role>/ is listed in team.json to be copied into that agent's workspace. Anything here is for this game only; a rule or skill every game should have goes in roles/ or skills/ at the top of the kit.",
+  "roles": {
+    "producer": {
+      "skills_extra": ["playtest-audio-transcription"]
+    }
+  }
+}

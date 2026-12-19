@@ -1,0 +1,10 @@
+{
+  "_about": "Which model plays {{GAME_NAME}} in an AI playtest, and how it is reached. ask_model.py reads this for anything a request leaves out. backend is claude-cli (the local Claude Code install and its logged-in account) or openai-compatible (any server with the OpenAI chat completions API: set base_url, and put the key, if the server needs one, in the environment variable named by api_key_env). Never write a key in this file. Changing the model changes what a playtest costs: that is the designer's call.",
+  "backend": "claude-cli",
+  "model": "sonnet",
+  "effort": "medium",
+  "timeout_s": 300,
+  "base_url": "",
+  "api_key_env": "STUDIO_AI_API_KEY",
+  "send_effort": false
+}

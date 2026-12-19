@@ -1,0 +1,348 @@
+# StudioKit
+
+A small game studio made of AI agents, with you as the designer.
+
+StudioKit is everything a game team is built from: a new-game repo skeleton,
+a task gate that every change has to pass through, the rules for each agent,
+their skills and their schedules. A team can be rebuilt from this repo, and a
+change to how a role works is a reviewable diff.
+
+The idea behind it is simple. Agents do the work. You make every design call.
+Rules that must never be skipped are code in the gate, not instructions an
+agent can forget.
+
+    you            pitch a game, answer questions on one local page
+    Producer       turns your decisions into briefs and queues them
+    Coder          builds one task at a time in its own git worktree
+    QA             reviews each task against its brief before it merges
+    Playtester     runs a bot or an AI through the game and reports
+    Art and Audio  makes candidates for you to choose from
+    the gate       tests, review, merge, record. In that order, every time.
+
+## Is this for you?
+
+Read this part first. The kit is opinionated and it expects a certain setup.
+
+- **Windows.** The launchers are `.cmd` files and the paths use backslashes.
+  The gate itself is plain Python and may run elsewhere, but nothing else has
+  been tried on macOS or Linux.
+- **Godot 4.7 and GDScript.** The scaffold is a Godot project. The gate does
+  not care what it guards, so another engine is possible, but you would be
+  replacing the scaffold.
+- **Python 3.11 or newer** (the `py` launcher) and **git**. `gh` is optional.
+- **Something to run the agents.** The kit was built on
+  [OpenBot](#harnesses) and works best there today. It also has a setting for
+  running your own command when a role should wake up, and a setting for no
+  harness at all. See [Harnesses](#harnesses) for what each one gives you.
+- **A model subscription or API key.** Any provider your harness supports.
+  The kit names model tiers, not models. See
+  [Models and providers](#models-and-providers).
+
+It costs real usage to run. Please read [What it costs](#what-it-costs) before
+you start a team.
+
+## What is here
+
+| Path | What it is |
+|---|---|
+| `new_game.py` | Creates `<projects>\<GameName>` from `scaffold/`, with git, hooks and a first commit, and proves the Godot project runs its tests. |
+| `render_roles.py` | Fills in the role files for one game (with its `games/<slug>/` additions, if any) and writes `team.json`, the list of agents to create. |
+| `scaffold/` | The new-game repo skeleton (below). |
+| `roles/` | One rules file per role. `_common.md` is appended to every per-game role. |
+| `skills/` | `work-task`, `review-task`, `write-brief`, `write-questions`, `designer-answers-processing`, `run-playtest`, `make-scene-art`, `spin-up-game`, `install-kit-skills-on-agents`. Each is a folder with a `SKILL.md`. |
+| `routines.json` | Each role's model tier, skills and schedules. |
+| `models.json` | Which model each tier means, per provider. |
+| `kit_config.py`, `kit.local.example.json` | This computer's own settings: where games live, which harness, which provider. |
+| `games/<slug>/` | One game's own additions, so its team can be rebuilt exactly. `games/example-game/` shows the shape. |
+| `tools/art/` | Optional. `gen_image.py` (one image from a prompt file) and `make_animatic.py` (stills into a short MP4 and GIF), used by the Art and Audio agent. |
+| `inbox.cmd`, `inbox/` | Your inbox: one local page with every game's questions (below). |
+| `tests/` | Dry runs with no Godot, no harness and no network. `test_gate.py` plays Producer, Coder and QA through the gate in a throwaway repo. `test_ask_model.py` checks the playtest AI bridge against a stand-in server. |
+
+## Setting up
+
+1. **Clone the kit** into the folder where you want your games to live. Games
+   are created beside it unless you say otherwise.
+
+2. **Tell the kit where Godot is.** Set `GODOT_DIR` to the folder that holds
+   Godot 4.7's two executables, once, for your user:
+
+       setx GODOT_DIR "D:\Tools\Godot_v4.7-stable_win64"
+
+   Open a new terminal afterwards so it takes effect. No Godot path is kept
+   in any repo.
+
+3. **Make your local settings file.** Copy `kit.local.example.json` to
+   `kit.local.json` and edit it. It is gitignored, so your paths never reach
+   the repo. Every key is optional. Check what is in effect with:
+
+       py -3 kit_config.py
+
+4. **Pick your models.** If you are not using Anthropic models, fill in your
+   provider's column in `models.json` and name the provider in
+   `kit.local.json`.
+
+5. **Run the dry run.** It needs none of the above except Python and git:
+
+       py -3 tests\test_gate.py
+       py -3 tests\test_ask_model.py
+
+6. **Create the two studio agents** in your harness: the Game Manager, who
+   builds teams, and the studio Design Partner, who helps you get an idea to
+   a pitch. Their rules files come from:
+
+       py -3 render_roles.py --studio-only --out <a folder>
+
+   `team.json` in that folder lists each one's model and skills.
+
+## Starting a game
+
+With OpenBot, hand a pitch to the Game Manager and it follows the skill
+`spin-up-game`. By hand, or with another harness, it is three commands and
+then creating the agents `team.json` lists:
+
+    py -3 new_game.py lantern-shift --name "Lantern Shift" --pitch pitch.md
+    py -3 render_roles.py --name "Lantern Shift" --slug lantern-shift --repo <repo> --out <shared folder>\team
+
+`new_game.py` prints the repo path and the shared folder. Each agent gets its
+rendered `AGENTS.md`, the skills its role lists, and the schedules in
+`team.json`.
+
+## The scaffold
+
+| Path | Notes |
+|---|---|
+| `AGENTS.md` | The game's standing rules, read by every agent at the start of every run. `CLAUDE.md` is a two-line pointer to it for Claude Code. |
+| `tools/studio/studio_task.py` | The task gate. Queue order, `depends_on`, `not_before`, `tasks/STOP`, the lock, worktrees, the test gate, the report and questions archive and the squash-merge. |
+| `tools/studio/hooks/` | `reference-transaction` refuses any change to `main` that does not come from the gate. `pre-commit` gives the friendlier message. |
+| `tools/studio/studio.config.json` | The gate's settings for this game, including its harness. |
+| `tools/test_runner.py`, `tests/test_util.gd` | Runs every `tests/*Test.tscn` headless, with a timeout per scene. |
+| `tools/capture/` | `run.cmd shot`: render a scene in a real window and save a PNG. |
+| `tools/ai_player/ask_model.py`, `ai_player.json` | One decision for the AI playtest player, from whichever model `ai_player.json` names. |
+| `tools/ai_player/fun_report.py` | Renders a playtest batch's debrief as markdown, and flags runs to discard. |
+| `docs/playtest_hooks.md` | The contract a game builds to so a bot and an AI can play it. The harness itself is built by tasks. |
+| `run.cmd`, `.gitattributes` | The launcher, and the line-ending rules that stop merges being blocked. |
+
+## The inbox
+
+Double-click `inbox.cmd`. It starts a small server on this computer only
+(`http://127.0.0.1:8765/`, no window) and opens the page. The page finds every
+game in your projects folder that has `tools/studio/studio.config.json`.
+
+    agent        studio_task.py ask <slug> q.json      (or a task's TASK_QUESTIONS.json)
+                   -> tasks/completed/<slug>/questions.json, media copied to media/
+    designer     answers on the page. Drafts save as you go. "Send to the team"
+                   -> tasks/.inbox/<slug>.answers.json   (gitignored. The page never runs git)
+    Producer     studio_task.py answers                (hourly, or when told)
+                   -> tasks/completed/<slug>/answers.json, committed and pushed
+
+"Send to the team" also tells the game's Producer straight away, through the
+game's harness, so it records the answers at once. If that is not possible the
+answers wait for the Producer's hourly check, and the page says why.
+
+A sent set can be taken back until the Producer records it. After that it is
+read-only on the page. A change of mind goes to the Producer.
+
+Away from your computer: tell the game's Producer "ask me the open questions"
+in chat. It records the replies with `studio_task.py answers <slug> --file`.
+
+The **Queue** tab shows each game's task in progress and its phase, the
+queued tasks in the order the gate will run them and what each waits on,
+failed tasks with the reason, backlog cards, the latest merges, and which
+game holds the coding slot. It reads `studio_task.py status`.
+
+"Stop the inbox" on the page ends the server. Nothing else needs it running.
+
+## The task gate
+
+`py -3 tools\studio\studio_task.py <command>`. Every command prints one JSON
+object. Exit code 0 = done, 1 = refused or failed, 2 = not now.
+
+    Coder      next -> start -> (work in the worktree) -> submit
+    QA         next --role qa -> verdict pass | verdict changes --notes-file f
+    Producer   queue brief.md [--backlog] | ask slug questions.json
+               | answers [--open | slug --show | slug --file answers.json]
+               | commit -m "msg" paths... | retry slug
+    Anyone     status | lock-run -- command...
+
+What it enforces, in code:
+
+- **One coding task at a time per game.** `start` takes the game's own lock,
+  `~/.studio-<slug>.lock`, so games run alongside each other. To make two
+  games take turns instead, give them the same `lock_path` in their
+  `studio.config.json`. A small detached process holds the lock while the
+  task is in progress, because the gate itself exits between commands. The
+  holder gives up after 12 hours so a forgotten task cannot block for ever.
+- **Handoffs are immediate.** When a command hands the task on, the gate
+  wakes the next role through the game's harness: `submit` wakes QA, a
+  `changes` verdict wakes the Coder, a merge or failure wakes the Producer
+  and (if a task is ready) the Coder, and `queue` wakes the Coder when
+  nothing is in progress. The command's output lists who was woken under
+  `woke`, or why not. The hourly schedules are the safety net.
+- **A refused submit is not left waiting.** A refused `submit` (a failed test
+  run, a missing report) is written to `studio.log`, and the gate leaves a
+  small watcher behind. If nothing touches the task for about 10 minutes, the
+  watcher wakes the Coder with the refusal's text. Change the wait with
+  `"refused_submit_nudge_minutes"` in `studio.config.json`. 0 turns it off.
+- **Work happens in a worktree.** `start` creates
+  `<Game>-worktrees\<slug>` on branch `task/<slug>` and runs `run.cmd import`.
+- **`submit` refuses** without `TASK_REPORT.md`, with changes under `tasks/`
+  or `tools/studio/`, with an unreadable questions file, or with failing
+  tests. Two failed test runs are handed back. The third fails the task.
+- **QA before every merge.** `submit` parks the task for review. `verdict`
+  refuses if the worktree differs from what was submitted, so QA cannot edit.
+  `pass` merges. `changes` goes back to the Coder with notes. A second
+  `changes` fails the task.
+- **The merge** is a squash-merge onto `main` with the report's summary as
+  the message, then the record is archived to `tasks/completed/<slug>/`
+  (brief, report, questions, QA verdict, diff stat), the worktree and branch
+  are removed, `main` is pushed and the lock is freed.
+- **A merge conflict or a dirty main checkout stops the merge** and leaves
+  nothing half-done. A conflict goes back to the Coder. A dirty checkout
+  keeps the approval until `finish` is run again.
+- **Abandoned tasks.** Each Coder run that finds the task still in progress
+  counts as a resume. After three, the task is failed and the lock freed.
+
+## Harnesses
+
+A harness is whatever runs the agents: it gives each one a workspace, a model,
+tools, skills and a schedule. The kit keeps the parts that are the same
+everywhere in open formats, and the parts that differ behind one setting.
+
+**The same everywhere**
+
+- Each agent's rules are an `AGENTS.md` file, which most coding agents read.
+- Each skill is a folder with a `SKILL.md` (the Agent Skills format).
+- The gate is a command line program. Any agent that can run a command can
+  use it. It never calls a model.
+
+**Different per harness**
+
+There is no shared standard yet for which model a role runs on, its
+schedules, or how one agent wakes another. So the kit holds those once, in
+`routines.json` and `team.json`, and whoever builds the team applies them in
+the harness. Waking the next role is the one thing the gate has to do itself,
+and that is the `harness` setting (`kit.local.json` for new games,
+`tools/studio/studio.config.json` in each game):
+
+| `harness` | What the gate does on a handoff | What you need |
+|---|---|---|
+| `openbot` | Starts the next role's routine through OpenBot's Local scripts API. The inbox page messages the Producer the same way. | OpenBot running, with **Local scripts** turned on for the Coder, QA and Producer (the agent's settings, Permissions). |
+| `command` | Runs `wake_command` from `studio.config.json` and does not wait for it. The role, the reason and the repo arrive as environment variables (`STUDIO_WAKE_ROLE`, `STUDIO_WAKE_REASON`, `STUDIO_REPO` and others, listed in `studio_task.py`). | A command of your own that starts that role's agent, for example a script that runs a coding agent's command line with the role's `AGENTS.md`. |
+| `none` | Nothing. Each role finds its work on its own schedule. | Something that runs each role on a timer, such as Task Scheduler. Handoffs then take as long as the timer. |
+
+Set `"wake": false` in a game's `studio.config.json` to turn waking off for
+that game whatever the harness.
+
+**Where the kit still assumes OpenBot.** Being upfront about this, so nothing
+surprises you:
+
+- `skills/spin-up-game` and `skills/install-kit-skills-on-agents` use
+  OpenBot's tools to create agents, channels, routines and skills. On another
+  harness you do those steps by hand from `team.json`.
+- The role files mention a `routine_no_update` tool for ending a quiet run.
+  Each mention also gives the fallback (reply with exactly `[[no-update]]`).
+- The Game Manager and Art and Audio roles keep a small registry and a shared
+  quota in OpenBot's shared data tables.
+- `computerUse` in `routines.json` is an OpenBot setting.
+
+Adapters for other harnesses are very welcome.
+
+## Models and providers
+
+`routines.json` gives each role a tier:
+
+| Tier | Used by | For |
+|---|---|---|
+| `frontier` | studio Design Partner | Open-ended design talk. The most capable model you have. |
+| `strong` | Coder, QA, Design Partner, Game Manager | Coding, review, and anything that must hold many rules at once. |
+| `standard` | Producer, Playtester, Art and Audio | Bookkeeping, playtest runs and asset jobs. |
+
+`models.json` turns a tier into a model id for each provider. The Anthropic
+column is filled in. The others are left empty on purpose, because model ids
+change often: fill in the ids your harness shows in its model picker.
+`render_roles.py` stops with a message if a tier it needs is empty, so a team
+is never built on a guess.
+
+To mix providers, set single tiers in `kit.local.json`:
+
+    "models": {"standard": "your-cheaper-model-id"}
+
+QA is on the same tier as the Coder on purpose. Its independence comes from
+its role and from coming to the task fresh, not from being a different model.
+
+**The AI playtester** is separate from the agents. It is a script,
+`tools/ai_player/ask_model.py`, that asks a model for one decision at a time.
+`tools/ai_player/ai_player.json` in each game says which model and how to
+reach it: the local Claude Code install, or any server with the OpenAI chat
+completions API, which covers most hosted providers and local model servers.
+
+**Art.** `tools/art/gen_image.py` uses Google's antigravity command line tool
+(`agy`), or the Gemini API when `GEMINI_API_KEY` is set. It is optional. The
+Art and Audio role is idle until you hand it a brief.
+
+## Keys and private information
+
+- **No key is ever written to a file.** The kit reads keys from environment
+  variables only (`GEMINI_API_KEY`, and whichever variable `ai_player.json`
+  names). OpenBot's local token is read from OpenBot's own folder at run time.
+- **Machine paths stay out of the repo.** They live in `kit.local.json`
+  (gitignored) and in the `GODOT_DIR` environment variable.
+- **If you publish a fork,** turn on secret scanning and push protection for
+  it in GitHub (Settings, Code security). They are repo settings, so they
+  cannot ship in these files.
+- **Your games are your own repos.** `new_game.py` never creates a remote.
+  The spin-up skill asks before creating a private one.
+
+## What it costs
+
+Please do not skip this one.
+
+- A team is six agents, and three of them (Coder, QA, Producer) run on a
+  schedule. The default is hourly as a safety net, plus a run on every
+  handoff. Most scheduled runs find nothing to do and end at once, but they
+  are still runs.
+- The Coder and QA use your `strong` tier. A busy day of tasks on a top model
+  uses a lot of a subscription's allowance, or real money on an API key.
+- Start with one game. Watch a day of usage before you start a second.
+- To spend less: lengthen the intervals in `routines.json` before spin-up,
+  put a cheaper model on the `standard` tier, or pause a game (below).
+- An AI playtest is one model call per decision. The default batch is three
+  seeds, and anything larger needs your approval by the Playtester's rules.
+- Paid image generation is counted. `gen_image.py` refuses past 25 paid
+  images in 24 hours until you approve more.
+
+## By hand
+
+The hooks apply to you too. To commit to a game's `main` yourself:
+
+    set STUDIO_TASK=1 && git commit ...        (cmd)
+    $env:STUDIO_TASK=1; git commit ...         (PowerShell)
+
+If a merge or reset is refused by the hook, git has already changed the index
+and files. `git reset --hard HEAD` (with `STUDIO_TASK=1`) puts them back.
+
+To hold a game's queue: click **Pause** on the inbox page's Queue tab, or drop
+an empty file at `tasks\STOP`. No new task starts. The one in progress
+finishes. **Resume** removes the file and starts the Coder if a task is ready.
+
+## Changing the kit
+
+Run both dry runs after any change to `studio_task.py`, the hooks, the inbox
+or `ask_model.py`:
+
+    py -3 tests\test_gate.py
+    py -3 tests\test_ask_model.py
+
+They also run on every push and pull request (`.github/workflows/tests.yml`).
+
+A change to a role file reaches an existing team only when it is copied out
+to that team's agents again. A change to `scaffold/tools/studio/` reaches an
+existing game only when it is copied into that repo and committed by hand
+(`STUDIO_TASK=1`). A task cannot change that folder.
+
+A way to evaluate a role change before it goes out to teams is planned and is
+not in this repo yet.
+
+## License
+
+MIT. See `LICENSE`.

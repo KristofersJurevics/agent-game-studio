@@ -1,0 +1,8 @@
+{
+  "_about": "Copy to kit.local.json (gitignored) and edit. Every key is optional; delete the ones you do not need. See kit_config.py for what each one does.",
+  "projects_dir": "~/Projects",
+  "harness": "openbot",
+  "shared_dir": "~/OpenBot/Shared",
+  "provider": "anthropic",
+  "models": {}
+}

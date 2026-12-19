@@ -1,0 +1,22 @@
+; Engine configuration file for {{GAME_NAME}}
+; Godot 4.7, GDScript only (see AGENTS.md)
+
+config_version=5
+
+[application]
+
+config/name="{{GAME_NAME}}"
+config/description="{{GAME_DESCRIPTION}}"
+config/version="0.0.1"
+run/main_scene="res://scenes/Main.tscn"
+config/features=PackedStringArray("4.7", "Forward Plus")
+config/icon="res://icon.svg"
+
+[display]
+
+window/size/viewport_width=1920
+window/size/viewport_height=1080
+window/size/window_width_override=1280
+window/size/window_height_override=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"

@@ -1,0 +1,22 @@
+{
+  "project_name": "{{GAME_NAME}}",
+  "base_branch": "main",
+  "worktree_root": "../{{REPO_DIR}}-worktrees",
+  "worktree_init_cmd": ".\\run.cmd import",
+  "worktree_init_timeout_minutes": 10,
+  "verify_cmd": ".\\run.cmd test",
+  "verify_timeout_minutes": 20,
+  "verify_fix_attempts": 2,
+  "timeout_minutes": 120,
+  "resume_attempts": 3,
+  "qa_required": true,
+  "qa_max_rounds": 2,
+  "keep_failed_worktree": true,
+  "push": true,
+  "lock_path": "~/.studio-{{GAME_SLUG}}.lock",
+  "lock_max_hours": 12,
+  "harness": "{{HARNESS}}",
+  "wake_command": "",
+  "protected_paths": ["tasks/", "tools/studio/"],
+  "commit_paths": ["design/", "tasks/backlog/", "tasks/ROADMAP.md"]
+}

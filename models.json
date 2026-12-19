@@ -1,0 +1,26 @@
+{
+  "_about": "Which model each tier means, per provider. routines.json gives every role a tier, never a model id, so changing provider is a change here (or in kit.local.json) and nowhere else. 'frontier' is the most capable model you have, for open-ended design talk; 'strong' is for coding, review and anything that must hold many rules at once; 'standard' is for bookkeeping, playtest runs and asset jobs. Use the ids your harness lists for its model picker. A tier left empty stops render_roles.py with a message, so a team is never built on a guess. A tier may also be set per machine in kit.local.json under \"models\", which is how to mix providers (for example a local model for 'standard').",
+  "default_provider": "anthropic",
+  "providers": {
+    "anthropic": {
+      "frontier": "claude-fable-5-2",
+      "strong": "claude-opus-5-5",
+      "standard": "claude-sonnet-5-5"
+    },
+    "openai": {
+      "frontier": "",
+      "strong": "",
+      "standard": ""
+    },
+    "google": {
+      "frontier": "",
+      "strong": "",
+      "standard": ""
+    },
+    "local": {
+      "frontier": "",
+      "strong": "",
+      "standard": ""
+    }
+  }
+}

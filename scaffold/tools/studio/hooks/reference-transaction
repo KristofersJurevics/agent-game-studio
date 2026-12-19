@@ -1,0 +1,20 @@
+#!/bin/sh
+# Rejects any change to the base branch that does not come from
+# tools/studio/studio_task.py (which sets STUDIO_TASK=1).
+#
+# This catches every route: commit, merge (fast-forward too), reset, rebase,
+# pull, branch -f. It is an accident guard for agents, not a security boundary.
+# The designer can make a commit by hand with:  STUDIO_TASK=1 git commit ...
+[ "$1" = "prepared" ] || exit 0
+[ "$STUDIO_TASK" = "1" ] && exit 0
+base=$(git config --get studio.base 2>/dev/null)
+[ -n "$base" ] || base=main
+while read -r old new ref; do
+  if [ "$ref" = "refs/heads/$base" ]; then
+    echo "REFUSED: '$base' only changes through tools/studio/studio_task.py." >&2
+    echo "Coder: work in the task worktree and run 'studio_task.py submit'." >&2
+    echo "Producer / Design Partner: use 'studio_task.py queue', 'ask' or 'commit'." >&2
+    exit 1
+  fi
+done
+exit 0

@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.godot/
+scaffold/tools/studio/studio.log
+scaffold/tools/studio/wake.json
+scaffold/tasks/.studio_state.json
+Thumbs.db
+# This computer's own settings: paths, harness, provider. See kit_config.py.
+kit.local.json
+# Never commit keys. The kit reads them from environment variables only.
+.env
+.env.*

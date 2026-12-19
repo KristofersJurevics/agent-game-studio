@@ -1,0 +1,134 @@
+---
+name: spin-up-game
+description: The Game Manager's step-by-step procedure for creating a new game's repo and its team of agents from StudioKit. Use when the designer hands over a pitch and asks to start a game, set up a team, or spin up a project. Also covers pausing and retiring a team.
+---
+
+# Spin up a game
+
+Do this only in a chat the designer started (channel creation needs that),
+and only from a pitch they gave you. Work through the steps in order. After
+each step say in one line what was made. If a step fails, stop and report;
+do not improvise.
+
+`KIT` is the StudioKit folder named in your `AGENTS.md`. Read `KIT\README.md`
+first if you have not this session.
+
+## 1. Confirm the basics
+
+From the pitch: the game's **name** and **slug** (lowercase words joined by
+hyphens). Confirm both with the designer. Check the shared table
+`studio_games` for a clash on either. Check the pitch states the decision
+shape (turn-based, real-time, or real-time with slow decisions); if not, ask.
+
+## 2. Create the repo
+
+Save the pitch text to a file in your workspace, then:
+
+    py -3 "KIT\new_game.py" <slug> --name "<Name>" --description "<one line from the pitch>" --pitch "<pitch file>"
+
+It prints JSON: `repo`, `worktrees`, `shared_folder`, `head_commit`,
+`godot_check`. If `godot_check` is not `tests passed`, stop and report it. (If
+it says Godot is not set up, the designer has to set `GODOT_DIR`: README,
+"Setting up".)
+
+## 3. The GitHub remote (needs the designer's yes)
+
+Ask: "Create a private GitHub repo `<RepoDir>` and push?" Only on a yes:
+
+    gh repo create <RepoDir> --private --source "<repo>" --remote origin
+
+then push the first commit. The push updates no local branch, so it needs no
+special handling: `git -C "<repo>" push -u origin main`.
+
+If `gh` is not signed in, say so and carry on; the gate works without a
+remote and pushes once one exists.
+
+## 4. Render the team's files
+
+    py -3 "KIT\render_roles.py" --name "<Name>" --slug <slug> --repo "<repo>" --out "<shared_folder>\team"
+
+This writes one `AGENTS.md` per role and `team.json`. Read `team.json`: it
+lists each role's agent name, model, effort, Computer Use, skills (with the
+folder to install each from), workspace files and routines. The model is
+already the right id for the studio's provider; use it as given. If the
+command stops because a tier has no model, tell the designer: that is theirs
+to fill in (`KIT\models.json`). If the kit has a `games\<slug>` folder, the
+game's own additions are already in it.
+
+## 5. Section and agents
+
+1. Create the sidebar section, named as the game.
+2. For each role in `team.json`, in order, create the agent: name
+   `agent_name`, the role's `description`, `model` and `effort`, and this
+   initial message: `Read AGENTS.md in your workspace folder and reply with
+   your role and the path of your game's repo. Do nothing else.`
+3. Copy that role's rendered `AGENTS.md` into the new agent's workspace folder
+   (the creation result gives the path), replacing any file there.
+4. Assign the agent to the game's section.
+5. If the role's `computerUse` is false, turn Computer Use off for the agent
+   if your tools allow restricting it. Only the designer can turn it on.
+6. Copy each of the role's `workspace_files` (`from`) into the agent's
+   workspace folder at the path `to`.
+
+Check each agent's reply names the right role and repo. If one does not, its
+`AGENTS.md` was not in place when it started: send it the same message again.
+
+## 6. Skills
+
+For each role, install the skills `team.json` lists, each from its folder in
+`skill_paths` (the skill `install-kit-skills-on-agents`, or create the skill
+from the `SKILL.md` text).
+
+## 7. Routines
+
+For each role with `"active": true`, create its routines from `team.json`:
+the `name`, `instruction` and `schedule`, on that agent, with `runIn: thread`,
+`limitPolicy: wait`, `missedPolicy: run-once` unless the routine says otherwise.
+
+A schedule of kind `linked` means "run when that other role's routine
+finishes": connect the routines if your tools can. If they cannot, use the
+routine's `fallback_schedule` instead, and say which you used.
+
+Roles with `"active": false` (Playtester, Art and Audio) get no routines now.
+
+Do not test-run the Coder's routine yet: the queue is empty until the
+Producer writes the first briefs.
+
+## 8. Channel
+
+Create one channel named as the slug, with the six agents as members and the
+Producer as lead. Set its instructions to: `This channel is for <Name> only.
+The Producer leads. Design questions go to the designer as question files,
+never in this channel.`
+
+## 9. Registry
+
+Add a row to the shared table `studio_games` (create the table if it does not
+exist): `slug`, `name`, `repo`, `worktrees`, `section`, `channel`, `agents`
+(JSON of role to agent id), `status` = `active`, `created` (today's date).
+
+## 10. Hand back to the designer
+
+List what you made, then what is theirs to do in the app:
+
+- Turn Computer Use on for each new agent whose `computerUse` is true (only
+  the designer can), and off for the others, if you could not.
+- Switch off the email and calendar connectors for the new agents.
+- Confirm each agent's model.
+- Open the game's Design Partner to start design work, or tell the Producer
+  to write the first briefs from the pitch (core rules, tests, the playtest
+  harness with a bot).
+
+# Pause or retire a team
+
+Only when the designer asks.
+
+1. Drop an empty file at `<repo>\tasks\STOP`. The Coder finishes its current
+   task and starts no other.
+2. Delete the team's routines.
+3. Archive the channel.
+4. Set the `studio_games` row's `status` to `paused` or `retired`.
+5. Tell the designer which agents to remove in the app; you cannot delete agents.
+
+To resume: delete the `STOP` file, recreate the routines from `team.json`,
+restore the channel, set the row back to `active`.
