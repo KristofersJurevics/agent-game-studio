@@ -41,6 +41,9 @@ Read this part first. The kit is opinionated and it expects a certain setup.
 It costs real usage to run. Please read [What it costs](#what-it-costs) before
 you start a team.
 
+See [Contributing to StudioKit](CONTRIBUTING.md) for the dry runs and
+contribution guidelines.
+
 ## What is here
 
 | Path | What it is |
